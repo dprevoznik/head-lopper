@@ -1,0 +1,6 @@
+/build/
+/gatehouse/build/
+/artifacts/
+/save-states/
+__pycache__/
+.DS_Store
