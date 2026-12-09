@@ -114,6 +114,28 @@ def monster(kind, phase=0):
         d.line((3,15,4,19),3)
     return im
 
+def encounter_icon(name):
+    # A compact silhouette leaves room on each scanline for the hero and axe.
+    pixels={
+        "boar": [
+            "       1  1", "     11211211", "    1222222221", "  1122322222221",
+            " 122222222222221","1123122222222221","1221122211222211","133112222222211",
+            " 1311222222211","  11112222111","     121  121","     111  111"],
+        "crab": [
+            " 1 1       1 1","12121     12121","12221 1 1 12221"," 121 13131 121",
+            "  11122222111","   123333221","  12222222221"," 1122222222211",
+            "12 112222211 21","1 12 11111 21 1","  1         1"],
+        "banner": [
+            "  3"," 131","  13333333331","  1222223321","  122223321",
+            "  1232332221","  12233222221","  11111111111","  1","  1","  1","  1","  1","  1","  1"," 111"],
+        "pike": ["                "]*6+["   1","  131","1333332222222221","  111"]
+    }[name]
+    im=Image.new("L",(16,16))
+    for y,row in enumerate(pixels,16-len(pixels)):
+        for x,c in enumerate(row):
+            if c!=" ": im.putpixel((x,y),int(c))
+    return im
+
 def agatha():
     im = Image.new("L",(16,16))
     d = ImageDraw.Draw(im)
@@ -273,10 +295,10 @@ def pack_landscapes(output, source):
         packed.append(f"void load_room_group_{group}(uint8_t room) BANKED {{ load_room_art(&rooms[room]); }}")
         group_files.append(source/f"rooms_{group}.c")
         group_files[-1].write_text("\n".join(packed)+"\n")
-    sheet = Image.new("RGB", (480, 384))
+    sheet = Image.new("RGB", (480, 128*(len(WORLD)//3)))
     for index, room in enumerate(art_paths):
         sheet.paste(room, ((index%3)*160,(index//3)*128))
-    sheet.resize((960,768), Image.Resampling.NEAREST).save(ROOT/"art"/"landscape-panels.png")
+    sheet.resize((sheet.width*2,sheet.height*2), Image.Resampling.NEAREST).save(ROOT/"art"/"landscape-panels.png")
     return group_files
 
 
@@ -307,17 +329,20 @@ def main():
     frames += [(f"enemy_{kind}_{n}",monster(kind,n),2) for kind in range(2) for n in range(2)]
     frames += [("agatha",portrait,3),("slash",spark(0),5),("magic",spark(1),3),("head",spark(2),2)]
     frames += [(f"king_{n}",king(n),4 if n==0 else 6 if n==1 else 7) for n in range(3)]
-    sheet = Image.new("RGBA",(144,160))
+    frames += [(name,encounter_icon(name),pal) for name,pal in (("boar",2),("crab",7),("banner",5),("pike",1))]
+    sheet = Image.new("RGBA",(144,176))
     for index,(name,im,palette_index) in enumerate(frames):
         display = preview(im,OBJ,palette_index)
         if name.startswith("hero"):
             display.alpha_composite(preview(im,OBJ,1).crop((0,24,im.width,32)),(0,24))
         if index < 6:
             position = ((index%3)*48,(index//3)*32)
+        elif index>=17:
+            position=((index-17)*24,160)
         elif not name.startswith("king"):
             position = (((index-6)%6)*24,64+(index-6)//6*24)
         else:
-            position = ((index-len(frames)+3)*48,112)
+            position = ((index-14)*48,112)
         sheet.alpha_composite(display,position)
         data = []
         for y in range(0,im.height,8):

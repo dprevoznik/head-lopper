@@ -1,4 +1,4 @@
-"""The pass, drawn as nine 160x128 panels with tile-friendly color ramps."""
+"""The pass, drawn as 160x128 panels with tile-friendly color ramps."""
 from random import Random
 from PIL import Image, ImageDraw
 
@@ -6,8 +6,8 @@ HUD = [("171925", "46516d", "88bac7", "ffdd98"), ("171925", "45505c", "667782", 
 
 # Name, in-world title, pit bounds, and up to two one-way ledges (left, right, y).
 WORLD = [
-    ("CRAG", "THE CRAG ROAD", (0, 0), [(59, 91, 96)]),
-    ("RIDGE", "WINDCUT RIDGE", (67, 88), [(31, 49, 96), (100, 128, 96)]),
+    ("WOODS", "THE WOODS", (0, 0), [(59, 91, 96)]),
+    ("COAST", "THE COAST", (67, 88), [(31, 49, 96), (100, 128, 96)]),
     ("FALLS", "BELLWATER FALLS", (55, 106), [(70, 86, 96)]),
     ("BRIDGE", "THE BROKEN SPAN", (72, 115), [(87, 99, 96)]),
     ("FEN", "LANTERN FEN", (0, 0), [(83, 112, 96)]),
@@ -15,6 +15,9 @@ WORLD = [
     ("REST", "THE HIGH OVERLOOK", (0, 0), []),
     ("GATE", "THE GATEHOUSE", (0, 0), []),
     ("BOSS", "THE CROWNLESS KING", (0, 0), []),
+    ("SPIRES", "CRIMSON TOWER", (0,0), []),
+    ("GALLERY", "THE LENS GALLERY", (0,0), []),
+    ("BELFRY", "THE CINDER BELFRY", (0,0), []),
 ]
 
 # Sky, far land, near rock, moss or deck, accent.
@@ -29,6 +32,95 @@ RAMPS = [
     ["282b41 4c516b 8b8190 d2b096","242738 44485e 697186 a6a0a2","191d2b 363849 565a72 87899c","202130 39374a 625870 9c8794","242133 8f4a54 d37d60 ffd38a"],
     ["31223d 624053 a26066 f2ac80","291b31 583346 865164 cc827c","1e1b2b 3e2f48 63485e a57180","211d2b 422e43 725466 a77b86","301c36 903f56 e47b5a ffcb81"],
 ]
+
+# Opening coast, wooded bluffs, and sandstone approach.
+RAMPS[:3] = [
+    ["42677c 79b7d2 bce0e0 fff3d7","254656 45756f 729788 abbf9c","192b32 294c43 507258 9ca679","292b35 816046 c29862 f5d99e","272b35 79614a b79268 ebdac0"],
+    ["426f9e 74b9e6 bbdfee fff3da","194764 226aaa 4496cc c9edf1","202934 475049 8c7256 e7cc9a","20242f 705141 b8885a fce0a0","292c34 6c655d d8ccb0 fff4d9"],
+    ["456d91 8cbfe2 c8e1ee fff2d2","28414e 56777c 7e9b8d aec4ab","382c32 a16b4e d6955f f5c782","332936 8a5947 c28b5d ffdf9d","402b35 a85b49 df935b ffcc87"],
+]
+
+def coastal_room(index, rng):
+    image = Image.new("L", (160,128), ink(0,1))
+    d = ImageDraw.Draw(image)
+    for x,y,w in [(5,23,28),(55,14,23),(111,31,40)]:
+        d.ellipse((x,y,x+w,y+6),ink(0,3))
+        d.ellipse((x+5,y-4,x+w-5,y+6),ink(0,3))
+    if index == 1:
+        d.rectangle((0,53,159,127),ink(1,1))
+        for _ in range(90):
+            x,y = rng.randrange(160),rng.randrange(55,117)
+            d.line((x,y,x+rng.randrange(2,12),y),ink(1,3 if y%6==0 else 2))
+        for x,y in [(40,66),(119,60)]:
+            d.polygon([(x-15,y),(x+11,y),(x+5,y+7),(x-10,y+7)],ink(2,0))
+            d.line((x-1,y-26,x-1,y+2),ink(4,0))
+            d.polygon([(x+1,y-23),(x+13,y-4),(x+1,y-5)],ink(4,3))
+            d.polygon([(x-4,y-18),(x-13,y-4),(x-4,y-6)],ink(4,2))
+        for x,y in [(8,85),(73,93),(147,81)]:
+            d.line((x,y,x,127),ink(2,0),4)
+            d.line((x-12,y,x+12,y),ink(2,1),3)
+            d.line((x-8,y,x+5,y+15),ink(2,1),2)
+    else:
+        mountain_range(d,[(-4,72),(23,43),(47,56),(72,48),(104,69),(134,45),(165,64)],1)
+        if index == 0:
+            for x,y in [(0,75),(17,65),(35,78),(56,71),(81,82),(98,68),(124,61),(150,78)]:
+                d.line((x,y,x,127),ink(2,0),3)
+                for dy in (0,9,18):
+                    d.polygon([(x,y+dy-8),(x-12,y+dy+9),(x+12,y+dy+7)],ink(2,1),outline=ink(2,0))
+                    d.line((x-8,y+dy+5,x-1,y+dy-4),ink(2,2))
+        else:
+            for x,y,w in [(3,78,44),(49,60,64),(117,78,49)]:
+                d.polygon([(x-5,128),(x,y),(x+w,y),(x+w+6,128)],ink(2,2),outline=ink(2,0))
+                for post in range(x+4,x+w-3,9):
+                    d.rectangle((post,y-5,post+3,y+3),ink(2,3))
+                d.rounded_rectangle((x+w//2-7,y+13,x+w//2+7,127),radius=7,fill=ink(2,0))
+                d.line((x,y+8,x+w,y+8),ink(2,1))
+    return image
+
+# Sky, distant silhouettes, glazed stone, playable masonry, and lamps.
+RAMPS.extend([
+    ["61304a ba5346 f5984e ffe091","392440 77384c a84943 d77753","25172d 782e44 c6473c ff9955","18152a 703344 bd6449 ffd682","202239 465377 54babe a6ffdc"],
+    ["221830 432342 754253 ac7254","201928 422744 7c4050 ae6359","211627 603043 995047 d08250","171427 643547 b96a4b ffe392","21172e 79384e f69843 ffe48e"],
+    ["302045 6d3556 c35049 ff9761","251b34 50304c 8f4159 cb6850","21182c 6b3147 aa493e e77548","181529 643648 b96749 ffd58a","231a34 485172 63aba6 bff4af"],
+])
+
+def crimson_room(key):
+    image=Image.new("L",(160,128),ink(0,2 if key=="SPIRES" else 1))
+    d=ImageDraw.Draw(image)
+    if key=="SPIRES":
+        d.ellipse((20,12,50,42),ink(0,3))
+        for x,y in [(-4,65),(25,84),(51,68),(117,61),(145,75)]:
+            d.polygon([(x-10,112),(x-4,y+9),(x-8,y),(x+8,y),(x+4,y+9),(x+12,112)],ink(1,1))
+        for x,y,w in [(83,22,20),(137,45,13)]:
+            d.polygon([(x-w-9,118),(x-w+7,y+16),(x+w-6,y+16),(x+w+10,118)],ink(2,2),outline=ink(2,0))
+            d.polygon([(x+3,y+16),(x+w-6,y+16),(x+w+10,118),(x+9,118)],ink(2,1))
+            for dy in (32,58):
+                d.arc((x-w,y+dy-8,x+w,y+dy+4),0,180,ink(2,0),2)
+            d.polygon([(x-w-4,y),(x+w+4,y),(x+w-5,y+18),(x-w+5,y+18)],ink(2,0))
+            d.ellipse((x-w-4,y-4,x+w+4,y+5),ink(2,3))
+            for tooth in range(x-w+2,x+w,6):
+                d.polygon([(tooth,y+4),(tooth+4,y+4),(tooth+2,y+10)],ink(2,2))
+            d.ellipse((x-4,y+23,x+4,y+30),ink(4,0))
+            d.ellipse((x-2,y+24,x+2,y+27),ink(4,2))
+    elif key=="GALLERY":
+        for x in range(-18,165,48):
+            d.rounded_rectangle((x,18,x+44,120),radius=20,fill=ink(2,2),outline=ink(2,0),width=2)
+            d.rounded_rectangle((x+5,25,x+39,125),radius=16,fill=ink(1,0))
+            d.polygon([(x+22,30),(x+33,47),(x+22,64),(x+11,47)],ink(2,1))
+            d.ellipse((x+16,42,x+28,52),ink(4,2))
+            d.rectangle((x+21,44,x+23,50),ink(4,0))
+            for y in range(62,112,14):
+                d.line((x,y,x+4,y),ink(2,0))
+    else:
+        d.ellipse((87,14,126,53),ink(0,3))
+        for x,y in [(18,22),(66,38),(126,18)]:
+            d.polygon([(x-16,116),(x-12,y),(x-6,y-10),(x-4,116)],ink(2,1))
+            d.polygon([(x+8,116),(x+7,y),(x+14,y-8),(x+18,116)],ink(2,0))
+            d.line((x-11,y,x+13,y),ink(2,2),4)
+            d.line((x,y,x,y+14),ink(1,0))
+            d.polygon([(x-4,y+13),(x+4,y+13),(x+6,y+24),(x+10,y+29),(x-10,y+29),(x-6,y+24)],ink(2,2),outline=ink(2,0))
+            d.ellipse((x-2,y+29,x+2,y+33),ink(4,2))
+    return image
 
 def palette(room):
     ramps = [tuple(row.split()) for row in RAMPS[room]]
@@ -193,7 +285,11 @@ def gate(d,rng,boss):
 
 def make_room(index, lettering):
     key,title,(pit_l,pit_r),ledges=WORLD[index]
+    if key in ("SPIRES","GALLERY","BELFRY"):
+        return crimson_room(key)
     rng=Random(133+index*424)
+    if index < 3:
+        return coastal_room(index, rng)
     im=Image.new("L",(160,128),ink(0,1))
     d=ImageDraw.Draw(im)
     d.rectangle((0,38,159,112),ink(0,2))
@@ -201,44 +297,8 @@ def make_room(index, lettering):
         d.ellipse((113,15,137,39),ink(0,3))
     for x,y in [(37,22),(46,29),(89,16),(104,25),(150,12)]:
         d.point((x,y),ink(0,3))
-    if key=="CRAG":
-        mountain_range(d,[(-8,92),(31,35),(51,59),(72,41),(99,77),(121,49),(137,64),(161,41)],1)
-        poly=[(0,64),(17,63),(28,81),(39,86),(64,109),(88,115),(160,108),(160,128),(0,128)]
-        d.polygon(poly,ink(3,1))
-        d.line(poly[:6],ink(3,2),width=2)
-        hatch(d,rng,poly,3,125)
-    elif key=="GATE" or key=="BOSS":
+    if key=="GATE" or key=="BOSS":
         gate(d,rng,key=="BOSS")
     else:
         {"RIDGE":ridge,"FALLS":falls,"BRIDGE":bridge,"FEN":fen,"CAIRNS":cairns,"REST":overlook}[key](d,rng)
-    for x in range(160):
-        if pit_l<=x<pit_r:
-            for y in range(112,128):
-                shade=2 if key=="FALLS" and (x+y*4)%19<6 else 0
-                im.putpixel((x,y),ink(4 if key=="FALLS" else 1,shade))
-            continue
-        for y in range(112,128):
-            shade=2 if y==112 else 1
-            if y in (119,127) or (y>114 and (x+8*(y//8%2))%16==0):
-                shade=0
-            if y in (113,114) and (x//3+y)%7==0:
-                shade=3
-            im.putpixel((x,y),ink(3,shade))
-    if pit_r:
-        d.line((pit_l-1,113,pit_l-1,127),ink(3,0))
-        d.line((pit_r,113,pit_r,127),ink(3,2))
-    for left,right,y in ledges:
-        if key=="FALLS":
-            d.polygon([(left,y+3),(right-1,y+3),(right-4,107),
-                       (right-9,120),(left+5,127),(left+4,115)],ink(2,1))
-            d.line((right-2,y+5,right-5,107,right-9,119),ink(2,2),width=2)
-            d.line((left+3,y+7,left+8,113,left+7,126),ink(2,0))
-        elif key=="BRIDGE":
-            d.line((left+2,y+4,left+2,y+11,left+5,y+15),ink(3,2))
-            d.line((right-3,y+4,right-4,y+12,right-7,y+15),ink(3,2))
-        d.polygon([(left,y),(right-1,y),(right-4,y+5),(left+4,y+8)],ink(3,1))
-        d.line((left,y,right-1,y),ink(3,3))
-        d.line((left+4,y+7,right-4,y+5),ink(3,0))
-    lettering(d,title,5,6,ink(0,3))
-    d.line((5,13,23,13),ink(0,2))
     return im

@@ -3,37 +3,9 @@
 #include <stdint.h>
 #include "art_data.h"
 
-#define FLOOR 112
-#define MAX_ENEMIES 3
-#define MAX_HEADS 3
-#define ATTACK_LENGTH 28
-#define ACTIVE_FIRST 9
-#define ACTIVE_LAST 13
-#define PULSE_LENGTH 24
-#define COOLDOWN (30u * 60u)
-#define MAX_HEALTH 4
-#define KING_HEALTH 6
-
-enum { INTRO, PLAYING, FALLEN, CLEARED };
-enum { BEAST, SHIELD, WARDEN };
-enum { HUNT, WINDUP, CHARGE, OPEN };
-enum { KING_RUSH, KING_STOMP };
-enum { MSG_ROUTE=ROOM_COUNT, MSG_EXIT, MSG_PULSE, MSG_RECHARGING, MSG_RESTED, MSG_KING };
-
-typedef struct {
-    int16_t x;
-    uint8_t kind, health, mode, timer, stun, hit, swing;
-    int8_t direction;
-} Enemy;
-
-typedef struct {
-    int16_t x, y;
-    int8_t direction, rise;
-    uint8_t life;
-} Head;
-
 void load_room_group_0(uint8_t room) BANKED;
 void load_room_group_1(uint8_t room) BANKED;
+void load_room_group_3(uint8_t room) BANKED;
 void load_room_group_2(uint8_t room) BANKED;
 
 static const uint8_t *const hero_cels[] = {cel_hero_0,cel_hero_1,cel_hero_2,
@@ -41,36 +13,6 @@ static const uint8_t *const hero_cels[] = {cel_hero_0,cel_hero_1,cel_hero_2,
 static const uint8_t *const beast_cels[][2] = {
     {cel_enemy_0_0,cel_enemy_0_1}, {cel_enemy_1_0,cel_enemy_1_1}
 };
-static const uint8_t *const king_cels[] = {cel_king_0,cel_king_1,cel_king_2};
-static const char *const hints[] = {
-    " A JUMP  B AXE", " JUMP THE CRACK", " USE THE LEDGE",
-    " THE SPAN IS OUT", " UP+B AGATHA", " WATCH BOTH SIDES",
-    " REST AT THE FIRE", " UP+B AGATHA", " JUMP THE SHOCK"
-};
-
-static Enemy enemies[MAX_ENEMIES];
-static Head heads[MAX_HEADS];
-static uint8_t room, state, frame, health, kills, attack, pulse, hurt, wave;
-static uint8_t oam, last_oam, status_flash;
-static uint8_t checkpoint_kills, rested, last_hud_king;
-static uint8_t king_attack, king_turn, shock_life;
-static int8_t shock_direction;
-static int16_t shock_x, safe_x;
-static uint16_t cooldown, room_age, last_tick;
-static int16_t px, py, velocity;
-static int8_t facing, knockback;
-static uint8_t previous_buttons, on_ground, exit_open;
-static uint8_t last_hud_health, last_hud_charge, last_hud_message, last_hud_kills;
-static uint8_t state_drawn;
-
-static int16_t distance(int16_t a, int16_t b) {
-    return a > b ? a-b : b-a;
-}
-
-static uint8_t over_pit(int16_t x) {
-    return x>=terrain[room].pit_left && x<terrain[room].pit_right;
-}
-
 static void tone(uint16_t pitch, uint8_t envelope, uint8_t sweep) {
     NR10_REG = sweep;
     NR11_REG = 0x80;
@@ -105,93 +47,14 @@ static void print_hud(uint8_t x, uint8_t y, uint8_t width, const char *text) {
     set_hud_tiles(x,y,width,row);
 }
 
-static void hud_portrait(uint8_t charge) {
-    uint8_t row[2];
-    row[0]=UI_PORTRAIT;
-    row[1]=UI_PORTRAIT+1;
-    set_hud_tiles(0,0,2,row);
-    row[0]=UI_PORTRAIT+2;
-    row[1]=UI_PORTRAIT+3;
-    set_hud_tiles(0,1,2,row);
-    row[0]=charge==8?5:6;
-    row[1]=row[0];
-    VBK_REG=1;
-    set_win_tiles(0,0,2,1,row);
-    set_win_tiles(0,1,2,1,row);
-    VBK_REG=0;
-}
-
-static void draw_hud(void) {
-    uint8_t charge, message, bar, king_hp;
-    char label[18];
-    const char *text;
-    if (state!=PLAYING) {
-        if (state_drawn == state) return;
-        state_drawn=state;
-        hud_portrait(8);
-        if (state==INTRO) {
-            print_hud(2,0,18," HEAD LOPPER");
-            print_hud(2,1,18," START TO ENTER");
-        } else if (state==FALLEN) {
-            print_hud(2,0,18," NORGAL FELL");
-            print_hud(2,1,18," START TO RETRY");
-        } else {
-            print_hud(2,0,18," PASS CLEARED!");
-            print_hud(2,1,18," START FOR REPLAY");
-        }
-        return;
-    }
-    charge = cooldown ? (uint8_t)((COOLDOWN-cooldown)/225u) : 8;
-    king_hp=enemies[0].health;
-    if (pulse) message=MSG_PULSE;
-    else if (status_flash) message=MSG_RECHARGING;
-    else if (room==ROOM_BOSS) message=MSG_KING;
-    else if (room==ROOM_REST && !rested) message=MSG_ROUTE;
-    else if (room==ROOM_REST && px<122) message=MSG_RESTED;
-    else if (terrain[room].pit_right && px<terrain[room].pit_right+2) message=MSG_ROUTE;
-    else if (exit_open) message=MSG_EXIT;
-    else message=MSG_ROUTE;
-    if (charge != last_hud_charge) {
-        last_hud_charge=charge;
-        hud_portrait(charge);
-        bar=UI_BAR+charge;
-        set_hud_tiles(19,0,1,&bar);
-    }
-    if (health != last_hud_health || kills != last_hud_kills) {
-        last_hud_health=health;
-        last_hud_kills=kills;
-        label[0]=' ';
-        label[1]='H'; label[2]='P'; label[3]=' ';
-        for (uint8_t i=0; i<MAX_HEALTH; ++i) label[4+i]=i<health?'+':'-';
-        label[8]=' '; label[9]=' '; label[10]='L'; label[11]='O';
-        label[12]='P'; label[13]=' '; label[14]=kills>=10?'0'+kills/10:' ';
-        label[15]='0'+kills%10; label[16]='\0';
-        print_hud(2,0,17,label);
-    }
-    if (message != last_hud_message || (message==MSG_KING && king_hp!=last_hud_king)) {
-        last_hud_message=message;
-        last_hud_king=king_hp;
-        if (message==MSG_KING) {
-            label[0]=' '; label[1]='K'; label[2]='I'; label[3]='N'; label[4]='G'; label[5]=' ';
-            for (uint8_t i=0;i<KING_HEALTH;++i) label[6+i]=i<king_hp?'+':'-';
-            label[12]='\0';
-            text=label;
-        } else {
-            text=message==MSG_PULSE ? " AGATHA SAYS HAH!" :
-                 message==MSG_EXIT ? " EXIT RIGHT  >" :
-                 message==MSG_RECHARGING ? " PULSE RECHARGING" :
-                 message==MSG_RESTED ? " WARMTH RESTORED" : hints[room];
-        }
-        print_hud(2,1,18,text);
-    }
-}
+static uint8_t oam, last_oam, camera_lift;
 
 static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8_t flip) {
     int16_t sx,sy;
     uint8_t attr;
     while (*shape!=255 && oam<40) {
         sx=x+(flip ? width-8-shape[0] : shape[0]);
-        sy=y+shape[1];
+        sy=y+shape[1]+camera_lift;
         if (sx > -8 && sx < 160 && sy > -8 && sy < 128) {
             attr = shape[3] | (flip ? S_FLIPX : 0);
             set_sprite_tile(oam,shape[2]);
@@ -203,411 +66,563 @@ static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8
     }
 }
 
-static void draw_actors(void) {
-    uint8_t pose, facing_left, anim;
-    int16_t x, y, radius;
-    oam=0;
-    facing_left=facing<0;
-    if (attack) {
-        pose = attack > ATTACK_LENGTH-ACTIVE_FIRST ? 4
-             : attack >= ATTACK_LENGTH-ACTIVE_LAST ? 5 : 0;
-    } else if (!on_ground) {
-        pose=3;
-    } else if (previous_buttons & (J_LEFT|J_RIGHT)) {
-        pose=1+((frame>>3)&1);
-    } else {
-        pose=0;
+enum { TITLE, RUN, DEAD };
+enum { ROAD, GAP, LEDGE, EMBER, BEAST, KNIGHT, LOW_SPAN, HIGH_SPAN, UPPER_LEDGE, BOAR, CRAB, SENTRY };
+enum { SURFACE=56, STONE, ABYSS, SHELF, RAMP, SKY, GOLD_SKY };
+#define FLOOR 112
+#define PERCH 88
+#define RING 128
+#define BACKTRACK 832
+#define STRIDE 96
+#define COAST_SCORE 50
+#define TOWER_SCORE 150
+extern uint8_t scenery_tiles[320], scenery_attrs[320];
+static const uint8_t masonry[] = {
+    255,255, 255,127, 109,0, 255,0, 239,0, 239,0, 239,0, 0,0,
+    247,0, 247,0, 247,0, 0,0, 127,0, 127,0, 127,0, 0,0,
+    0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0,
+    255,255, 255,127, 126,0, 126,0, 60,0, 24,0, 0,0, 0,0,
+    1,1, 3,2, 7,4, 15,8, 31,16, 63,32, 127,64, 255,128,
+    255,0, 255,0, 255,0, 255,0, 255,0, 255,0, 255,0, 255,0,
+    0,255, 0,255, 0,255, 0,255, 0,255, 0,255, 0,255, 0,255
+};
+static uint8_t lane[RING], backdrop[RING], clear_columns, pattern, remaining;
+// Store both edges so walking and drawing use the same eight-pixel incline.
+static uint8_t left_edge[RING], right_edge[RING];
+static uint8_t elevation, target_elevation, plateau;
+static uint8_t span_column, span_gap, obstacles_until_span, next_tower, tower_entered;
+static uint8_t state, scene, into_scene, phase, frame;
+static uint8_t grounded, grace, buffered, swing, old_buttons, x, redraw, facing_left, attack_left, walking, origin_in_history;
+static int16_t feet, speed_y;
+static uint16_t seed, scroll, behind;
+static uint32_t score,best, camera_frontier, run_distance, best_distance, rival;
+static uint8_t enemy_time[RING], enemy_right[RING], encounter_due, banner_notice;
+static uint16_t run_seed=0x715d, generated_columns;
+static uint8_t route_tier, bridge_form, opening_gap;
+static uint8_t chain, chain_distance, contract, collected;
+enum { HUNT, GATHER };
+#define CHAIN_WINDOW 42
+#define EMBER_FLAG 0x80
+
+static uint8_t random_byte(void) {
+    seed ^= seed << 7;
+    seed ^= seed >> 9;
+    seed ^= seed << 8;
+    return (uint8_t)seed;
+}
+
+static void add_score(uint8_t amount) {
+    if (score <= 999999UL-amount) score+=amount;
+    else score=999999UL;
+    redraw=1;
+}
+
+// A chain expires by distance explored, so lining up a jump costs nothing.
+static void reward(uint8_t action, uint8_t base) {
+    if (chain<4) ++chain;
+    chain_distance=CHAIN_WINDOW;
+    add_score(base+4*(chain-1));
+    if (action==contract && ++collected==3) {
+        add_score(30);
+        contract^=1;
+        collected=0;
     }
-    if (state!=FALLEN && (!hurt || !(frame&4))) {
-        x=px-(facing_left?31:17);
-        cel(hero_cels[pose],x,(py>>4)-32,48,facing_left);
-        if (pose==5 && attack>=ATTACK_LENGTH-11) {
-            cel(cel_slash,px+(facing_left?-35:21),(py>>4)-24,16,facing_left);
-        }
+}
+
+static void record(uint8_t write) {
+    volatile uint8_t *save=(volatile uint8_t *)0xa000;
+    uint32_t value;
+    if (*(const uint8_t *)0x149==0) return;
+    ENABLE_RAM_MBC5;
+    SWITCH_RAM_MBC5(0);
+    if (write) {
+        save[0]=0;
+        save[1]=(uint8_t)best;
+        save[2]=(uint8_t)(best>>8);
+        save[3]=(uint8_t)(best>>16);
+        save[4]=save[1]^save[2]^save[3]^0x67;
+        save[0]=0xb7;
+    } else if (save[0]==0xb7 && save[4]==(uint8_t)(save[1]^save[2]^save[3]^0x67)) {
+        value=save[1]|((uint32_t)save[2]<<8)|((uint32_t)save[3]<<16);
+        if (value<=999999UL) best=value;
     }
-    for (uint8_t i=0; i<MAX_ENEMIES; ++i) {
-        Enemy *e=&enemies[i];
-        if (!e->health || (e->hit && (frame&2))) continue;
-        if (e->kind==WARDEN) {
-            anim=e->stun || e->mode==OPEN ? 2 : e->mode==WINDUP || e->mode==CHARGE ? 1 : 0;
-            cel(king_cels[anim],e->x-20,FLOOR-48,40,e->direction>0);
-        } else {
-            anim=e->mode==HUNT || e->mode==CHARGE ? (frame>>3)&1 : 0;
-            cel(beast_cels[e->kind][anim],e->x-8,FLOOR-24,16,e->direction>0);
-        }
-        if ((e->mode==WINDUP && !(frame&4)) || (e->stun && !(frame&8))) {
-            if (e->kind==WARDEN) {
-                y=king_attack==KING_STOMP && !e->stun?FLOOR-14:FLOOR-62;
-            } else {
-                y=FLOOR-36;
+    // Separate tag keeps the distance record compatible with score-only saves.
+    if (write) {
+        save[8]=0;
+        for (uint8_t i=0;i<4;++i) save[9+i]=(uint8_t)(best_distance>>(8*i));
+        save[13]=0x35^save[9]^save[10]^save[11]^save[12];
+        save[8]=0xda;
+    } else if (save[8]==0xda && save[13]==(uint8_t)(0x35^save[9]^save[10]^save[11]^save[12])) {
+        best_distance=0;
+        for (uint8_t i=0;i<4;++i) best_distance|=(uint32_t)save[9+i]<<(8*i);
+    }
+    DISABLE_RAM_MBC5;
+}
+
+static uint8_t ground_y(uint8_t slot,uint8_t pixel) {
+    uint8_t left=left_edge[slot], right=right_edge[slot];
+    if (left<right) return FLOOR-8*left-pixel-1;
+    if (left>right) return FLOOR-8*right-8+pixel;
+    return FLOOR-8*left;
+}
+
+static uint8_t shelf_height(uint8_t slot) {
+    uint8_t kind=lane[slot];
+    uint8_t floor_y=ground_y(slot,4);
+    kind &= ~EMBER_FLAG;
+    if (kind==LOW_SPAN) return floor_y-16;
+    if (kind==HIGH_SPAN || kind==UPPER_LEDGE) return floor_y-40;
+    if (kind==LEDGE || kind==EMBER) return floor_y-24;
+    return 0;
+}
+
+static uint8_t has_floor(uint8_t kind) {
+    kind &= ~EMBER_FLAG;
+    return kind!=GAP && kind!=LOW_SPAN && kind!=HIGH_SPAN;
+}
+
+// Five-tile landings give the player room to stop and choose the next jump.
+static uint8_t viaduct_tile(void) {
+    uint8_t column=span_column++;
+    uint8_t middle_start=6+opening_gap;
+    uint8_t middle_end=middle_start+(bridge_form==2 ? 7 : 4);
+    uint8_t middle_kind=bridge_form==1 ? LOW_SPAN : HIGH_SPAN;
+    if (column<=5) return LOW_SPAN;
+    if (column<middle_start) return GAP;
+    if (column<=middle_end) {
+        if (column==middle_start+2) return middle_kind|EMBER_FLAG;
+        return middle_kind;
+    }
+    if (column<=middle_end+span_gap) return GAP;
+    if (column==middle_end+span_gap+5) {
+        span_column=0;
+        obstacles_until_span=route_tier>=2 ? 1+random_byte()%2 : 2+random_byte()%3;
+        clear_columns=12;
+    }
+    return LOW_SPAN;
+}
+
+static uint8_t next_tile(void) {
+    uint8_t choice;
+    if (clear_columns) { --clear_columns; return ROAD; }
+    if (!remaining) {
+        if (!obstacles_until_span) {
+            if (!span_column) {
+                span_column=1;
+                bridge_form=random_byte()%3;
+                opening_gap=1+(bridge_form==1);
+                span_gap=1+(random_byte()%(route_tier>=2 ? 3 : 2));
             }
-            cel(cel_magic,e->x-8,y,16,0);
+            return viaduct_tile();
         }
+        --obstacles_until_span;
+        choice=random_byte()%4;
+        pattern=choice==0 ? LEDGE : choice==1 ? BEAST : GAP;
+        if (route_tier>=2 && choice==1 && (random_byte()&1)) pattern=KNIGHT;
+        remaining=pattern==GAP ? 2+(route_tier>=1 && (random_byte()&1))+(route_tier>=4)
+                  : pattern==LEDGE ? 14 : 1;
     }
-    if (shock_life) cel(cel_magic,shock_x-8,FLOOR-15,16,0);
-    if (pulse) {
-        radius=10+(PULSE_LENGTH-pulse)*2;
-        y=(py>>4)-22;
-        cel(cel_agatha,px-8,y-18,16,0);
-        cel(cel_magic,px-radius-8,y,16,0);
-        cel(cel_magic,px+radius-8,y-2,16,0);
+    if (--remaining==0) clear_columns=10+(random_byte()%7)+(4-route_tier);
+    if (pattern==LEDGE && remaining>=4 && remaining<=8) {
+        return remaining==6 ? UPPER_LEDGE|EMBER_FLAG : UPPER_LEDGE;
     }
-    for (uint8_t i=0; i<MAX_HEADS; ++i) {
-        if (heads[i].life) cel(cel_head,heads[i].x-8,(heads[i].y>>4)-8,16,heads[i].direction<0);
-    }
-    for (uint8_t i=oam; i<last_oam; ++i) hide_sprite(i);
-    last_oam=oam;
+    return pattern;
 }
 
-static void spawn(uint8_t index, uint8_t kind, int16_t x, int8_t direction) {
-    Enemy *e=&enemies[index];
-    e->x=x;
-    e->kind=kind;
-    e->health=kind==WARDEN?KING_HEALTH:1;
-    e->mode=HUNT;
-    e->direction=direction;
-    e->timer=e->stun=e->hit=e->swing=0;
+static void fill_slot(uint8_t slot) {
+    if (generated_columns<420) ++generated_columns;
+    route_tier=(generated_columns>=72)+(generated_columns>=140)+(generated_columns>=260)+(generated_columns>=400);
+    left_edge[slot]=elevation;
+    // Traverse one elevation band per road tile. Obstacles always have level lips.
+    if (clear_columns>=3 && generated_columns>=9) {
+        if (elevation==target_elevation && !plateau) {
+            target_elevation=(elevation+1+random_byte()%4)%5;
+            plateau=3+random_byte()%7;
+        }
+        if (elevation<target_elevation) ++elevation;
+        else if (elevation>target_elevation) --elevation;
+        else --plateau;
+    }
+    right_edge[slot]=elevation;
+    uint8_t open_road=clear_columns;
+    lane[slot]=next_tile();
+    enemy_time[slot]=enemy_right[slot]=0;
+    if (encounter_due) --encounter_due;
+    if (!encounter_due && open_road>=5 && lane[slot]==ROAD && generated_columns>=14) {
+        lane[slot]=scene==ROOM_WOODS ? BOAR : scene==ROOM_COAST ? CRAB : SENTRY;
+        encounter_due=45;
+    }
+    backdrop[slot]=phase;
+    if (++phase==40) phase=0;
 }
 
-static void enter_room(uint8_t index) {
-    room=index;
-    checkpoint_kills=kills;
+static void paint_column(uint16_t column) {
+    uint8_t slot=column&(RING-1);
+    uint8_t tiles[16], attrs[16];
+    uint8_t mirror=backdrop[slot]>=20;
+    uint8_t source=mirror ? 39-backdrop[slot] : backdrop[slot];
+    uint16_t index=source;
+    for (uint8_t y=0;y<14;++y,index+=20) {
+        tiles[y]=scenery_tiles[index];
+        attrs[y]=scenery_attrs[index]^(mirror?S_FLIPX:0);
+    }
+    tiles[14]=tiles[15]=ABYSS;
+    attrs[14]=attrs[15]=3;
+    if (has_floor(lane[slot])) {
+        uint8_t left=left_edge[slot], right=right_edge[slot];
+        uint8_t top=14-(left>right?left:right);
+        tiles[top]=left==right ? SURFACE : RAMP;
+        attrs[top]=3|(left>right ? S_FLIPX : 0);
+        for (uint8_t y=top+1;y<16;++y) { tiles[y]=STONE; attrs[y]=3; }
+    }
+    uint8_t height=shelf_height(slot);
+    if (height) { tiles[height>>3]=SHELF; attrs[height>>3]=3; }
+    VBK_REG=1; set_bkg_tiles(column&31,0,1,16,attrs);
+    VBK_REG=0; set_bkg_tiles(column&31,0,1,16,tiles);
+}
+
+static void scenery(void) {
     DISPLAY_OFF;
-    if (room<3) load_room_group_0(room);
-    else if (room<6) load_room_group_1(room-3);
-    else load_room_group_2(room-6);
-    for (uint8_t i=0; i<MAX_ENEMIES; ++i) enemies[i].health=0;
-    for (uint8_t i=0; i<MAX_HEADS; ++i) heads[i].life=0;
-    px=safe_x=20;
-    py=FLOOR<<4;
-    wave=exit_open=attack=pulse=hurt=status_flash=rested=0;
-    shock_life=king_turn=0;
-    king_attack=KING_RUSH;
-    facing=1;
-    velocity=0;
-    room_age=0;
-    knockback=0;
-    on_ground=1;
-    state_drawn=255;
-    last_hud_health=last_hud_charge=last_hud_message=last_hud_kills=last_hud_king=255;
-    switch (room) {
-        case ROOM_CRAG: spawn(0,BEAST,139,-1); break;
-        case ROOM_RIDGE: spawn(0,BEAST,138,-1); break;
-        case ROOM_BRIDGE: spawn(0,SHIELD,146,-1); break;
-        case ROOM_FEN: spawn(0,BEAST,139,-1); break;
-        case ROOM_CAIRNS: spawn(0,SHIELD,112,-1); spawn(1,BEAST,150,-1); break;
-        case ROOM_GATE: spawn(0,BEAST,137,-1); break;
-        case ROOM_BOSS: spawn(0,WARDEN,122,-1); break;
-    }
-    draw_actors();
-    draw_hud();
+    if (scene<3) load_room_group_0(scene);
+    else if (scene<6) load_room_group_1(scene-3);
+    else if (scene<ROOM_SPIRES) load_room_group_2(scene-6);
+    else load_room_group_3(scene-ROOM_SPIRES);
+    for (uint8_t i=0;i<=20;++i) paint_column((scroll>>3)+i);
+    VBK_REG=1;
+    fill_bkg_rect(0,27,32,5,0);
+    VBK_REG=0;
+    fill_bkg_rect(0,27,32,5,scene==ROOM_SPIRES ? GOLD_SKY : SKY);
+    move_bkg(scroll,-camera_lift);
     DISPLAY_ON;
 }
 
-static void damage_player(int8_t direction) {
-    if (!health || hurt || pulse) return;
-    if (--health==0) {
-        state=FALLEN;
-        noise(0xB4,0x65);
-        return;
-    }
-    hurt=57;
-    knockback=direction*2;
-    velocity=-35;
-    attack=0;
-    on_ground=0;
-    noise(0xA2,0x43);
+static void reset_run(void) {
+    camera_frontier=run_distance=0;
+    rival=best_distance;
+    banner_notice=0;
+    encounter_due=14;
+    seed=run_seed;
+    generated_columns=elevation=plateau=camera_lift=0;
+    target_elevation=2+random_byte()%3;
+    contract=random_byte()&1;
+    chain=chain_distance=collected=0;
+    frame=0;
+    tower_entered=0;
+    next_tower=ROOM_SPIRES;
+    scroll=behind=0;
+    into_scene=phase=remaining=scene=swing=buffered=0;
+    facing_left=attack_left=walking=0;
+    origin_in_history=1;
+    span_column=obstacles_until_span=0;
+    clear_columns=18;
+    x=44; feet=FLOOR*16; speed_y=0; grounded=1; grace=5;
+    score=0; redraw=1;
+    for (uint8_t i=0;i<RING;++i) lane[i]=ROAD;
+    for (uint8_t i=0;i<=20;++i) fill_slot(i);
+    scenery();
 }
 
-static void lop(Enemy *e) {
-    Head *h=&heads[kills%MAX_HEADS];
-    h->x=e->x;
-    h->y=(e->kind==WARDEN?FLOOR-34:FLOOR-18)<<4;
-    h->direction=e->x<px?-1:1;
-    h->rise=-60;
-    h->life=40;
-    ++kills;
-    noise(0xB2,0x26);
-}
-
-static void use_pulse(void) {
-    if (cooldown) {
-        status_flash=48;
-        tone(1540,0x61,0);
-        return;
-    }
-    cooldown=COOLDOWN;
-    pulse=PULSE_LENGTH;
-    shock_life=0;
-    tone(1720,0xB4,0x3A);
-    for (uint8_t i=0; i<MAX_ENEMIES; ++i) {
-        Enemy *e=&enemies[i];
-        if (!e->health || distance(e->x,px)>61) continue;
-        e->stun=e->kind==WARDEN?76:110;
-        e->mode=OPEN;
-        e->timer=48;
-        e->direction=e->x<px?-1:1;
-        if (!over_pit(e->x+e->direction*8)) e->x+=e->direction*8;
-    }
-}
-
-static void swing(void) {
-    int16_t reach;
-    if (attack > ATTACK_LENGTH-ACTIVE_FIRST || attack < ATTACK_LENGTH-ACTIVE_LAST) return;
-    if ((py>>4)<FLOOR-22) return;
-    for (uint8_t i=0; i<MAX_ENEMIES; ++i) {
-        Enemy *e=&enemies[i];
-        reach=(e->x-px)*facing;
-        if (!e->health || e->swing || reach < -3 || reach > (e->kind==WARDEN?43:31)) continue;
-        e->swing=1;
-        if (e->kind!=BEAST && !e->stun && e->mode!=OPEN) {
-            tone(1890,0xA2,0);
-            continue;
-        }
-        if (--e->health) {
-            e->hit=13;
-            e->mode=OPEN;
-            e->stun=0;
-            e->timer=22;
-            e->x+=facing*9;
-            noise(0xA2,0x35);
+static void move_player(uint8_t held) {
+    uint8_t pixels=1+(frame&1);
+    uint8_t direction=held&(J_LEFT|J_RIGHT);
+    walking=0;
+    if (direction!=J_LEFT && direction!=J_RIGHT) return;
+    facing_left=direction==J_LEFT;
+    while (pixels--) {
+        uint16_t next=scroll+x+(facing_left?-1:1);
+        uint8_t near_slot=(next>>3)&(RING-1);
+        int16_t surface=ground_y(near_slot,next&7)*16;
+        if (has_floor(lane[near_slot]) && feet>surface+16) break;
+        if (facing_left) {
+            if (x>60 || (behind>=BACKTRACK || (origin_in_history && scroll==behind))) {
+                if (x<=12) break;
+                --x;
+            } else {
+                --scroll;
+                ++behind;
+                if ((scroll&7)==7) paint_column(scroll>>3);
+            }
+        } else if (x<88) {
+            ++x;
         } else {
-            lop(e);
+            uint8_t first_visit=!behind;
+            if (behind) --behind;
+            else ++camera_frontier;
+            ++scroll;
+            if (first_visit && scroll>BACKTRACK) origin_in_history=0;
+            if (!(scroll&7)) {
+                uint16_t edge=(scroll>>3)+20;
+                if (first_visit) {
+                    fill_slot(edge&(RING-1));
+                    if (chain_distance && !--chain_distance) chain=0;
+                    add_score(1);
+                    ++into_scene;
+                    if (tower_entered && into_scene==STRIDE) {
+                        into_scene=0;
+                        scene=next_tower;
+                        if (++next_tower==ROOM_COUNT) next_tower=ROOM_SPIRES;
+                        scenery();
+                    }
+                }
+                paint_column(edge);
+            }
         }
+        if (grounded && has_floor(lane[near_slot]) && feet>=surface-16 && feet<=surface+16) feet=surface;
+        walking=1;
     }
+
 }
 
-static void move_player(uint8_t buttons, uint8_t pressed) {
-    int16_t old_y=py;
-    int16_t floor;
-    const Terrain *ground=&terrain[room];
-    int8_t move=!!(buttons&J_RIGHT) - !!(buttons&J_LEFT);
-    if (!attack && move) facing=move;
-    if (!attack && !hurt && move) px+=move;
-    if (hurt>44) px+=knockback;
-    else if (attack && (frame&1)) px+=move;
-    if (px<8) px=8;
-    if (px>151) px=151;
+static void die(void) {
+    state=DEAD; redraw=1;
+    if (score>best) best=score;
+    if (run_distance>best_distance) best_distance=run_distance;
+    record(1);
+    noise(0xd4,0x48);
+}
 
-    if ((pressed&J_A) && on_ground && !attack) {
-        velocity=-76;
-        on_ground=0;
-        tone(1510,0x83,0x12);
-    }
-    py+=velocity;
-    floor=(over_pit(px)?148:FLOOR)<<4;
-    for (uint8_t i=0;i<2;++i) {
-        const Ledge *ledge=&ground->ledges[i];
-        if (px>=ledge->left && px<ledge->right && velocity>=0 && old_y<=((int16_t)ledge->y<<4)) {
-            floor=(int16_t)ledge->y<<4;
+static uint8_t special_enemy(uint8_t kind) {
+    return kind>=BOAR && kind<=SENTRY;
+}
+
+// Both drawing and collision use the same position throughout the attack.
+static int8_t charge_offset(uint8_t slot) {
+    uint8_t t=enemy_time[slot];
+    if (lane[slot]!=BOAR || t<29) return 0;
+    int8_t offset=t<41 ? (t-28)*2 : t<65 ? 65-t : 0;
+    return enemy_right[slot] ? offset : -offset;
+}
+
+static uint8_t enemy_floor(uint8_t slot,int8_t offset) {
+    uint16_t pos=slot*8u+4+offset;
+    uint8_t y=ground_y((pos>>3)&(RING-1),pos&7);
+    if (lane[slot]==CRAB) {
+        uint8_t t=enemy_time[slot];
+        if (t>=27 && t<=59) {
+            uint8_t arc=t-27;
+            y-=((uint16_t)arc*(32-arc))>>3;
         }
     }
-    if (py>=floor) {
-        if (over_pit(px) && floor==(148<<4)) {
-            hurt=pulse=0;
-            damage_player(0);
-            px=safe_x;
-            py=FLOOR<<4;
-            velocity=0;
-            on_ground=1;
-            return;
+    return y;
+}
+
+static void update_distance(void) {
+    uint32_t position=camera_frontier-behind+x;
+    if (position>44 && position-44>run_distance) {
+        uint32_t previous=run_distance;
+        run_distance=position-44;
+        if (rival && previous<=rival && run_distance>rival) {
+            banner_notice=75;
+            redraw=1;
+            tone(1870,0xb3,0x14);
         }
-        py=floor;
-        velocity=0;
-        on_ground=1;
-        if (floor==(FLOOR<<4) && !hurt) safe_x=px;
+    }
+    if (banner_notice && !--banner_notice) redraw=1;
+}
+
+static void simulate(uint8_t held,uint8_t pressed) {
+    int16_t before;
+    uint8_t slot, ground;
+    int16_t shelf, surface;
+    move_player(held);
+    update_distance();
+    slot=((uint16_t)(scroll+x)>>3)&(RING-1);
+    ground=has_floor(lane[slot]);
+    shelf=shelf_height(slot)*16;
+    surface=ground_y(slot,(scroll+x)&7)*16;
+    if (pressed&J_A) buffered=6;
+    if (pressed&J_B && !swing) { swing=24; attack_left=facing_left; }
+    if (buffered && grace) {
+        speed_y=-73; grounded=grace=buffered=0;
+        tone(1350,0xa2,0x16);
+    }
+    if (!(held&J_A) && speed_y < -34) speed_y=-34;
+    before=feet;
+    speed_y+=4;
+    if ((held&J_DOWN) && speed_y>0 && !grounded) speed_y+=4;
+    feet+=speed_y;
+    grounded=0;
+    if (speed_y>=0) {
+        if (shelf && before<=shelf && feet>=shelf) {
+            grounded=1; feet=shelf;
+        } else if (ground && before<=surface && feet>=surface) {
+            grounded=1; feet=surface;
+        }
+    }
+    if ((lane[slot]==EMBER || (lane[slot]&EMBER_FLAG)) && feet>=shelf-160 && feet<=shelf) {
+        lane[slot]=lane[slot]==EMBER ? LEDGE : lane[slot]&~EMBER_FLAG;
+        reward(GATHER,12);
+        tone(1840,0xb2,0x16);
+    }
+    if (grounded) { grace=5; speed_y=0; }
+    else if (grace) --grace;
+    if (buffered) --buffered;
+    if (feet>=132*16) { die(); return; }
+    // Only columns within axe reach can touch the runner.
+    for (int8_t i=-8;i<=8;++i) {
+        uint8_t target=(slot+i)&(RING-1);
+        int16_t dx=(int16_t)i*8+4-((scroll+x)&7);
+        uint8_t kind=lane[target];
+        if (kind!=BEAST && kind!=KNIGHT && !special_enemy(kind)) continue;
+        uint8_t t=enemy_time[target];
+        if (special_enemy(kind) && (t || (dx>=-52 && dx<=52))) {
+            if (!t) enemy_right[target]=dx<0;
+            t=enemy_time[target]=t==100 ? 0 : t+1;
+        }
+        int8_t offset=charge_offset(target);
+        dx+=offset;
+        int16_t bottom=enemy_floor(target,offset)*16;
+        int16_t head=bottom-(kind==KNIGHT || kind==SENTRY ? 22 : kind==CRAB ? 10 : kind==BOAR ? 12 : 15)*16;
+        if (feet-24*16>=bottom) continue;
+        int16_t front=enemy_right[target] ? -dx : dx;
+        uint8_t thrust=kind==SENTRY && t>=35 && t<=47;
+        if ((kind==BEAST || kind==BOAR || kind==CRAB) && (held&J_DOWN) && speed_y>0 && before<=head && feet>=head && dx>=-8 && dx<=8) {
+            lane[target]=ROAD;
+            feet=head;
+            speed_y=-73;
+            grace=grounded=0;
+            reward(HUNT,16);
+            tone(1670,0xb2,0x16);
+            break;
+        }
+        if (feet<head) continue;
+        int16_t reach=attack_left ? -dx : dx;
+        uint8_t blocking=kind==SENTRY && front>=0 && t<48;
+        if (!blocking && swing<=20 && swing>=14 && reach>=-1 && reach<=29) {
+            lane[target]=ROAD; reward(HUNT,kind==KNIGHT || kind==SENTRY ? 24 : 16); noise(0xb2,0x24);
+        } else if ((dx>=-6 && dx<=6) || (thrust && front>0 && front<=21)) { die(); return; }
+    }
+    if (swing) --swing;
+}
+
+static void actors(void) {
+    uint8_t pose=swing>20 ? 4 : swing>=14 ? 5 : !grounded ? 3 : walking ? 1+((frame>>3)&1) : 0;
+    uint8_t left=swing ? attack_left : facing_left;
+    oam=0;
+    if (state!=DEAD) cel(hero_cels[pose],x-(left?31:17),(feet>>4)-32,48,left);
+    if (swing>=14 && swing<=20 && state==RUN) cel(cel_slash,x+(left?-33:17),(feet>>4)-25,16,left);
+    uint32_t camera=camera_frontier-behind;
+    if (rival && rival+44>=camera && rival+44-camera<160) {
+        uint8_t bx=(uint8_t)(rival+44-camera);
+        uint16_t pos=scroll+bx;
+        uint8_t slot=(pos>>3)&(RING-1);
+        uint8_t y=has_floor(lane[slot]) ? ground_y(slot,pos&7) : shelf_height(slot);
+        cel(cel_banner,bx-2,(y?y:FLOOR)-16,16,0);
+    }
+    for (int8_t i=-3;i<24;++i) {
+        uint8_t slot=((scroll>>3)+i)&(RING-1);
+        uint8_t kind=lane[slot];
+        int16_t sx=(int16_t)i*8-(scroll&7)-4;
+        if (kind==EMBER || (kind&EMBER_FLAG)) cel(cel_magic,sx,shelf_height(slot)-16-((frame>>3)&1),16,0);
+        if (special_enemy(kind)) {
+            uint8_t t=enemy_time[slot], right=enemy_right[slot];
+            int8_t offset=charge_offset(slot);
+            uint8_t y=enemy_floor(slot,offset);
+            sx+=offset;
+            if (t && t<25 && (t&4)) cel(cel_magic,sx,y-28,16,0);
+            if (kind==SENTRY) {
+                cel(beast_cels[1][t>=48],sx,y-24,16,right);
+                if (t>=35 && t<=47) cel(cel_pike,sx+(right?13:-13),y-19,16,right);
+            } else cel(kind==BOAR ? cel_boar : cel_crab,sx,y-16+(t && t<25 && (t&4) ? 1 : 0),16,right);
+        }
+        if (kind>=BEAST && kind<=KNIGHT) cel(beast_cels[kind-BEAST][(frame>>4)&1],sx,ground_y(slot,4)-24,16,0);
+    }
+    for (uint8_t i=oam;i<last_oam;++i) hide_sprite(i);
+    last_oam=oam;
+}
+
+static void number(char *out,uint32_t n) {
+    for (uint8_t i=6;i;--i) { out[i-1]='0'+n%10; n/=10; }
+}
+
+static void hud(void) {
+    char live[]="RUN 000000";
+    char high[]="BEST 000000";
+    if (!redraw) return;
+    redraw=0;
+    number(live+4,score); number(high+5,best);
+    if (state==TITLE) {
+        print_hud(0,0,20,"HEAD LOPPER  / START");
+        print_hud(0,1,20,"A JUMP   B AXE");
+    } else if (state==DEAD) {
+        print_hud(0,0,2,"R "); print_hud(2,0,6,live+4); print_hud(8,0,1," "); print_hud(9,0,11,high);
+        print_hud(0,1,20,"START NEW  B REMATCH");
     } else {
-        velocity+=5;
-        on_ground=0;
+        print_hud(0,0,2,"R ");
+        print_hud(2,0,6,live+4);
+        print_hud(8,0,1," ");
+        print_hud(9,0,11,high);
+        char meter[]="0/3   CHAIN 0";
+        meter[0]='0'+collected;
+        meter[12]='0'+chain;
+        if (banner_notice) { print_hud(0,1,20,"DISTANCE RECORD!"); return; }
+        print_hud(0,1,7,contract==HUNT ? "HUNT" : "EMBERS");
+        print_hud(7,1,13,meter);
     }
-    if ((pressed&J_B) && !attack) {
-        if (buttons&J_UP) {
-            use_pulse();
-        } else {
-            attack=ATTACK_LENGTH;
-            for (uint8_t i=0; i<MAX_ENEMIES; ++i) enemies[i].swing=0;
-            tone(1320,0x81,0x21);
-        }
-    }
-}
-
-static void move_enemy(Enemy *e) {
-    int16_t gap, old_x=e->x;
-    uint8_t king=e->kind==WARDEN;
-    uint8_t melee=king?53:25;
-    if (!e->health) return;
-    if (room==ROOM_BRIDGE && px<120 && e->mode==HUNT && e->x>=140) return;
-    if (e->hit) --e->hit;
-    if (e->stun) {
-        --e->stun;
-        return;
-    }
-    gap=distance(e->x,px);
-    if (e->mode==HUNT) {
-        e->direction=e->x>px?-1:1;
-        if (gap <= melee) {
-            e->mode=WINDUP;
-            if (king) {
-                king_attack=king_turn++&1;
-                e->timer=e->health>3?46:36;
-            } else {
-                e->timer=24;
-            }
-        } else if ((frame & (e->kind==SHIELD ? 3 : 1))==0) {
-            e->x+=e->direction;
-        }
-    } else if (e->mode==WINDUP) {
-        if (--e->timer==0) {
-            if (king && king_attack==KING_STOMP) {
-                shock_x=e->x;
-                shock_direction=e->direction;
-                shock_life=72;
-                e->mode=OPEN;
-                e->timer=68;
-                noise(0xD4,0x67);
-            } else {
-                e->mode=CHARGE;
-                e->timer=king?(e->health>3?23:28):14;
-                if (king) noise(0xA3,0x56);
-            }
-        }
-    } else if (e->mode==CHARGE) {
-        e->x+=e->direction*(king && e->health<=3?3:e->kind==SHIELD?1:2);
-        if (distance(e->x,px)<(king?18:11) && (py>>4)>FLOOR-17) {
-            damage_player(e->direction);
-        }
-        if (--e->timer==0) {
-            e->mode=OPEN;
-            e->timer=king?74:42;
-        }
-    } else if (--e->timer==0) {
-        e->mode=HUNT;
-    }
-    if (over_pit(e->x)) e->x=old_x;
-    if (e->x<0) e->x=0;
-    if (e->x>159) e->x=159;
-}
-
-static void update_shock(void) {
-    if (!shock_life) return;
-    shock_x+=shock_direction*3;
-    --shock_life;
-    if (shock_x<-8 || shock_x>167) shock_life=0;
-    else if (distance(shock_x,px)<9 && (py>>4)>FLOOR-16) damage_player(shock_direction);
-}
-
-static void update_play(uint8_t buttons, uint8_t pressed, uint16_t elapsed) {
-    uint8_t alive=0;
-    ++room_age;
-    if (hurt) --hurt;
-    if (pulse) --pulse;
-    cooldown = cooldown > elapsed ? cooldown - elapsed : 0;
-    if (status_flash) --status_flash;
-    if (attack) --attack;
-    move_player(buttons,pressed);
-    if (state!=PLAYING) return;
-    swing();
-    update_shock();
-    for (uint8_t i=0; i<MAX_ENEMIES; ++i) {
-        move_enemy(&enemies[i]);
-        if (enemies[i].health) ++alive;
-    }
-    if (state!=PLAYING) return;
-    for (uint8_t i=0; i<MAX_HEADS; ++i) {
-        Head *h=&heads[i];
-        if (!h->life) continue;
-        --h->life;
-        h->y+=h->rise;
-        h->rise+=5;
-        h->x+=h->direction;
-        if (h->y>(FLOOR-4)<<4) {
-            h->y=(FLOOR-4)<<4;
-            h->rise=0;
-        }
-    }
-    if (room==ROOM_REST && !rested && px>=74 && px<=84) {
-        rested=1;
-        health=MAX_HEALTH;
-        tone(1660,0x94,0x15);
-    }
-    if ((room==ROOM_FEN || room==ROOM_GATE) && !wave && (room_age>=106 || !alive)) {
-        spawn(1,room==ROOM_GATE?SHIELD:BEAST,2,1);
-        spawn(2,BEAST,155,-1);
-        wave=1;
-        alive+=2;
-    }
-    if (room==ROOM_BOSS && !wave && enemies[0].health==3) {
-        spawn(1,BEAST,1,1);
-        wave=1;
-        ++alive;
-    }
-    if (!alive && !exit_open) {
-        tone(1790,0xC3,0x15);
-        if (room==ROOM_BOSS) {
-            shock_life=0;
-            state=CLEARED;
-        } else {
-            exit_open=1;
-        }
-    }
-    if (exit_open && px>=149 && (buttons&J_RIGHT)) enter_room(room+1);
 }
 
 #ifndef GATEHOUSE_ENTRY
 #define GATEHOUSE_ENTRY void main(void)
 #endif
-
 GATEHOUSE_ENTRY {
-    uint8_t buttons, pressed, line[20];
-    uint16_t elapsed, tick;
+    uint8_t attrs[20];
     DISPLAY_OFF;
     cpu_fast();
     SPRITES_8x8;
     VBK_REG=0;
     set_sprite_data(0,sizeof(sprite_tiles_0)/16,sprite_tiles_0);
     set_bkg_data(0,sizeof(ui_tiles)/16,ui_tiles);
+    set_bkg_data(SURFACE,sizeof(masonry)/16,masonry);
     VBK_REG=1;
 #ifdef EXTRA_OBJECT_TILES
     set_sprite_data(0,sizeof(sprite_tiles_1)/16,sprite_tiles_1);
 #endif
-    for (uint8_t i=0; i<20; ++i) line[i]=5;
-    set_win_tiles(0,0,20,1,line);
-    set_win_tiles(0,1,20,1,line);
+    for (uint8_t i=0;i<20;++i) attrs[i]=5;
+    set_win_tiles(0,0,20,1,attrs); set_win_tiles(0,1,20,1,attrs);
     VBK_REG=0;
     set_sprite_palette(0,sizeof(obj_palettes)/sizeof(palette_color_t)/4,obj_palettes);
     move_win(7,128);
-    NR52_REG=0x80;
-    NR50_REG=0x55;
-    NR51_REG=0xFF;
-    for (uint8_t i=0; i<40; ++i) hide_sprite(i);
-    SHOW_BKG;
-    SHOW_WIN;
-    SHOW_SPRITES;
-    health=MAX_HEALTH;
-    state=INTRO;
-    enter_room(0);
-    last_tick=sys_time;
+    NR52_REG=0x80; NR50_REG=0x55; NR51_REG=0xff;
+    for (uint8_t i=0;i<40;++i) hide_sprite(i);
+    SHOW_BKG; SHOW_WIN; SHOW_SPRITES;
+    seed=0x715d;
+    record(0);
+    reset_run();
     while (1) {
+        uint8_t held,pressed;
         wait_vbl_done();
-        tick=sys_time;
-        elapsed=tick-last_tick;
-        last_tick=tick;
         ++frame;
-        buttons=joypad();
-        pressed=buttons&~previous_buttons;
-        if (state==PLAYING) {
-            update_play(buttons,pressed,elapsed);
-        } else if (pressed&J_START) {
-            if (state==CLEARED) kills=0;
-            if (state==FALLEN) kills=checkpoint_kills;
-            health=MAX_HEALTH;
-            cooldown=0;
-            if (state==CLEARED) room=0;
-            state=PLAYING;
-            enter_room(room);
+        held=joypad(); pressed=held&~old_buttons; old_buttons=held;
+        if (state==RUN) {
+            simulate(held,pressed);
+            if (state==RUN && score>=TOWER_SCORE && !tower_entered) {
+                tower_entered=1;
+                scene=ROOM_SPIRES;
+                encounter_due=0;
+                next_tower=ROOM_GALLERY;
+                into_scene=0;
+                scenery();
+            } else if (state==RUN && scene==ROOM_WOODS && score>=COAST_SCORE) {
+                scene=ROOM_COAST;
+                encounter_due=0;
+                into_scene=0;
+                scenery();
+            }
         }
-        previous_buttons=buttons;
-        draw_actors();
-        draw_hud();
+        else if ((pressed&J_START) || (state==DEAD && (pressed&J_B))) {
+            if (pressed&J_START) {
+                uint16_t next=seed^(((uint16_t)DIV_REG<<8)|frame);
+                if (!next || next==run_seed) next=run_seed==65535u ? 1 : run_seed+1;
+                run_seed=next;
+            }
+            state=RUN; reset_run();
+        }
+        int16_t desired=66-(feet>>4);
+        if (desired<0) desired=0;
+        if (desired>40) desired=40;
+        if (camera_lift<desired) camera_lift+=(desired-camera_lift>2 ? 2 : 1);
+        else if (camera_lift>desired) --camera_lift;
+        move_bkg(scroll,-camera_lift);
+        actors(); hud();
     }
 }
