@@ -87,35 +87,50 @@ static const uint8_t cel_slash[] = {
     8, 0, 58, 5, 0, 8, 59, 5, 8, 8, 60, 5, 255,
 };
 
-static const uint8_t cel_magic[] = {
-    0, 0, 61, 3, 8, 0, 62, 3, 0, 8, 63, 3, 8, 8, 64, 3,
-    255,
-};
-
 static const uint8_t cel_boar[] = {
-    0, 0, 65, 2, 8, 0, 66, 2, 0, 8, 67, 2, 8, 8, 68, 2,
+    0, 0, 61, 2, 8, 0, 62, 2, 0, 8, 63, 2, 8, 8, 64, 2,
     255,
 };
 
 static const uint8_t cel_crab[] = {
-    0, 0, 69, 7, 8, 0, 70, 7, 0, 8, 71, 7, 8, 8, 72, 7,
+    0, 0, 65, 7, 8, 0, 66, 7, 0, 8, 67, 7, 8, 8, 68, 7,
     255,
 };
 
 static const uint8_t cel_banner[] = {
-    0, 0, 73, 5, 8, 0, 74, 5, 0, 8, 75, 5, 255,
+    0, 0, 69, 5, 8, 0, 70, 5, 0, 8, 71, 5, 255,
 };
 
 static const uint8_t cel_pike[] = {
-    0, 8, 76, 1, 8, 8, 77, 1, 255,
+    0, 8, 72, 1, 8, 8, 73, 1, 255,
 };
 
 static const uint8_t cel_drift_cloud[] = {
-    0, 0, 78, 6, 8, 0, 79, 6, 16, 0, 80, 6, 255,
+    0, 0, 74, 6, 8, 0, 75, 6, 16, 0, 76, 6, 255,
 };
 
 static const uint8_t cel_drift_bird[] = {
-    0, 0, 81, 1, 255,
+    0, 0, 77, 1, 255,
+};
+
+static const uint8_t cel_hit[] = {
+    0, 0, 78, 5, 255,
+};
+
+static const uint8_t cel_block[] = {
+    0, 0, 79, 5, 255,
+};
+
+static const uint8_t cel_scrape[] = {
+    0, 0, 80, 5, 255,
+};
+
+static const uint8_t cel_brace[] = {
+    0, 0, 81, 2, 255,
+};
+
+static const uint8_t cel_crab_fold[] = {
+    0, 8, 82, 7, 8, 8, 83, 7, 255,
 };
 
 static const palette_color_t obj_palettes[] = {

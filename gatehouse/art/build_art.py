@@ -158,10 +158,6 @@ def spark(kind):
         d.arc((-5,-6,15,15),315,100,2,width=3)
         d.arc((-5,-5,14,14),325,98,3,width=1)
         d.line((2,12,7,13),1)
-    elif kind == 1:
-        d.polygon([(7,0),(9,5),(15,7),(9,9),(7,15),(5,9),(0,7),(5,5)],2)
-        d.line((7,3,7,11),3)
-        d.line((3,7,11,7),3)
     else:
         d.ellipse((3,3,12,12),1)
         d.polygon([(4,8),(5,5),(9,4),(11,7),(9,10),(4,9)],2)
@@ -348,6 +344,37 @@ def overlay_art(output):
     output.append(array("uint8_t","overlay_tiles",list(chain.from_iterable(tiles))))
 
 
+def combat_feedback(name):
+    if name == "crab_fold":
+        icon = encounter_icon("crab")
+        frame = Image.new("L", (16, 16))
+        frame.paste(icon.crop((0, 8, 16, 16)), (0, 8))
+        d = ImageDraw.Draw(frame)
+        d.line((1, 12, 3, 9, 5, 10), 1, width=2)
+        d.line((10, 10, 12, 9, 14, 12), 1, width=2)
+        d.line((2, 11, 4, 10), 3)
+        d.line((11, 10, 13, 11), 3)
+        return frame
+    frame = Image.new("L", (8, 8))
+    d = ImageDraw.Draw(frame)
+    if name == "hit":
+        d.line((0, 6, 7, 1), 3, width=2)
+        d.line((2, 0, 3, 3), 2)
+        d.point((6, 6), 3)
+    elif name == "block":
+        d.line((3, 0, 3, 7), 3)
+        d.line((0, 3, 7, 3), 3)
+        d.rectangle((2, 2, 4, 4), fill=2)
+    elif name == "scrape":
+        d.line((0, 7, 3, 5), 3)
+        d.line((4, 7, 6, 6), 2)
+        d.point((6, 3), 3)
+    elif name == "brace":
+        d.line((1, 7, 4, 2), 2, width=2)
+        d.line((3, 2, 6, 0, 5, 4), 3, width=2)
+    return frame
+
+
 def main():
     source = ROOT.parent/"plugins"/"gatehouse"/"engine"/"src"
     sprites = {}
@@ -372,7 +399,7 @@ def main():
 
     frames = [(f"hero_{n}",hero(n),0) for n in range(6)]
     frames += [(f"enemy_{kind}_{n}",monster(kind,n),2) for kind in range(2) for n in range(2)]
-    frames += [("agatha",portrait,3),("slash",spark(0),5),("magic",spark(1),3),("head",spark(2),2)]
+    frames += [("agatha",portrait,3),("slash",spark(0),5),("head",spark(2),2)]
     frames += [(f"king_{n}",king(n),4 if n==0 else 6 if n==1 else 7) for n in range(3)]
     frames += [(name,encounter_icon(name),pal) for name,pal in (("boar",2),("crab",7),("banner",5),("pike",1))]
     cloud=Image.new("L",(24,8))
@@ -383,19 +410,23 @@ def main():
     bird=Image.new("L",(8,8))
     ImageDraw.Draw(bird).line([(0,2),(3,4),(4,4),(7,2)],1)
     frames += [("drift_cloud",cloud,6),("drift_bird",bird,1)]
-    sheet = Image.new("RGBA",(144,176))
+    frames += [(name,combat_feedback(name),pal) for name,pal in
+               (("hit",5),("block",5),("scrape",5),("brace",2),("crab_fold",7))]
+    sheet = Image.new("RGBA",(144,200))
     for index,(name,im,palette_index) in enumerate(frames):
         display = preview(im,OBJ,palette_index)
         if name.startswith("hero"):
             display.alpha_composite(preview(im,OBJ,1).crop((0,24,im.width,32)),(0,24))
         if index < 6:
             position = ((index%3)*48,(index//3)*32)
-        elif index>=17:
-            position=((index-17)*24,160)
+        elif index>=22:
+            position=((index-22)*24,176)
+        elif index>=16:
+            position=((index-16)*24,160)
         elif not name.startswith("king"):
             position = (((index-6)%6)*24,64+(index-6)//6*24)
         else:
-            position = ((index-14)*48,112)
+            position = ((index-13)*48,112)
         sheet.alpha_composite(display,position)
         # Keep the concept sheet complete while packing only the cels used in the run.
         if name.startswith("king") or name in ("agatha","head"):

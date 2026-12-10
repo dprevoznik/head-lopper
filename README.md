@@ -1,6 +1,6 @@
 # Head Lopper — The Endless Pass
 
-A single-life side-scrolling platformer for Game Boy Color and ModRetro Chromatic. Guide Norgal through an endless pass of broken roads, monsters and lantern-lit ruins. Distance earns points. A well-timed axe swing or a climb to a blue ember earns more.
+A single-life side-scrolling platformer for Game Boy Color and ModRetro Chromatic. Guide Norgal through an endless pass of broken roads, monsters and lantern-lit ruins. Distance earns points. Hunting enemies earns bonus points.
 
 ![A run through the pass](gatehouse/art/gameplay-preview.png)
 

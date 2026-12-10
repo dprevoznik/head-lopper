@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 #include "room_art.h"
+#include "gatehouse_climb.h"
+#include "gatehouse_ui.h"
+#include "gatehouse_memory.h"
 #include "art_data.h"
 #include "gatehouse_audio.h"
 
@@ -48,44 +51,60 @@ static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8
     }
 }
 
-enum { TITLE, RUN, DEAD, PAUSED };
-enum { ROAD, GAP, LEDGE, EMBER, BEAST, KNIGHT, LOW_SPAN, HIGH_SPAN, UPPER_LEDGE, BOAR, CRAB, SENTRY };
+enum { ROAD, GAP, LEDGE, BEAST, KNIGHT, LOW_SPAN, HIGH_SPAN, UPPER_LEDGE, BOAR, CRAB, SENTRY };
 #define FLOOR 112
 #define PERCH 88
-#define RING 128
 #define BACKTRACK 832
 #define BLEND_COLUMNS 24
 // Keep both landscapes resident until the last mixed column is out of reach.
 #define REGION_HISTORY (BACKTRACK/8 + 21 + BLEND_COLUMNS)
-#define MAX_HEALTH 3
 #define HIT_GRACE 72
-extern uint8_t scenery_tiles[2][320], scenery_attrs[2][320], scenery_buffer;
+extern uint8_t scenery_buffer;
+#ifdef GATEHOUSE_STANDALONE
+extern uint8_t scenery_tiles[2][320], scenery_attrs[2][320];
+static uint8_t lane[RING], backdrop[RING], left_edge[RING], right_edge[RING];
+static uint8_t blend_at[RING], enemy_time[RING], enemy_right[RING];
+static uint8_t approach[RING], guarded_shelf[RING];
+#else
+#define scenery_tiles (gatehouse_buffers.scenery_tiles)
+#define scenery_attrs (gatehouse_buffers.scenery_attrs)
+#define lane (gatehouse_buffers.lane)
+#define backdrop (gatehouse_buffers.backdrop)
+#define left_edge (gatehouse_buffers.left_edge)
+#define right_edge (gatehouse_buffers.right_edge)
+#define blend_at (gatehouse_buffers.blend_at)
+#define enemy_time (gatehouse_buffers.enemy_time)
+#define enemy_right (gatehouse_buffers.enemy_right)
+#define approach (gatehouse_buffers.approach)
+#define guarded_shelf (gatehouse_buffers.guarded_shelf)
+#endif
 extern const uint8_t scenery_palettes[2][3];
 static const palette_color_t road_palette[]={RGB(4,5,7),RGB(12,8,7),RGB(23,15,10),RGB(31,26,16)};
 static const palette_color_t journal_palette[]={RGB(2,5,6),RGB(3,7,8),RGB(13,19,17),RGB(31,28,20)};
 static const palette_color_t epitaph_palette[]={RGB(6,3,5),RGB(10,4,6),RGB(23,11,10),RGB(31,25,17)};
 #define PLAYFIELD_MAP ((uint8_t *)0x9800u)
 #define OVERLAY_MAP ((uint8_t *)0x9c00u)
-#define OVERLAY_WIDTH 18
-static uint8_t lane[RING], backdrop[RING], clear_columns, pattern, remaining;
-// Store both edges so walking and drawing use the same eight-pixel incline.
-static uint8_t left_edge[RING], right_edge[RING];
+static uint8_t clear_columns, pattern, remaining;
 static uint8_t elevation, target_elevation, plateau;
 static uint8_t span_column, span_gap, obstacles_until_span, health, invincible;
 static uint8_t state, scene, phase, frame, wind;
 static uint8_t grounded, grace, buffered, swing, old_buttons, x, facing_left, attack_left, walking, origin_in_history;
 static int16_t feet, speed_y;
 static uint16_t seed, scroll, behind, idle_ticks;
-static uint8_t previous_family, region_age, blend_step, blend_at[RING], buffer_scene[2];
+static uint8_t previous_family, region_age, blend_step, buffer_scene[2];
 static const uint8_t horizon_edge[14]={1,2,3,4,6,7,9,11,13,15,16,18,19,21};
 static uint32_t score,best, camera_frontier, run_distance, best_distance, rival;
-static uint8_t enemy_time[RING], enemy_right[RING], encounter_due, overlay_visible, fell, run_records, show_details;
+static uint8_t encounter_due, overlay_visible, fell, run_records, show_details;
 static uint16_t run_seed=0x715d, generated_columns;
 static uint8_t route_tier, bridge_form, opening_gap;
-static uint8_t chain, chain_distance, contract, collected;
-enum { HUNT, GATHER };
+static uint8_t chain, chain_distance, hunt_kills;
+enum { NO_IMPACT, AXE_HIT, AXE_BLOCK };
+static uint8_t swing_pose, impact, impact_timer, hp_timer;
+static uint8_t climb_active, approach_step, climb_wait, climb_finished;
+static uint16_t last_gate, climb_landing, climb_height;
+static uint32_t ascent_distance, climb_origin, backtrack_floor;
+static palette_color_t climb_saved_palettes[8];
 #define CHAIN_WINDOW 42
-#define EMBER_FLAG 0x80
 
 static uint8_t random_byte(void) {
     seed ^= seed << 7;
@@ -100,14 +119,13 @@ static void add_score(uint8_t amount) {
 }
 
 // A chain expires by distance explored, so lining up a jump costs nothing.
-static void reward(uint8_t action, uint8_t base) {
+static void reward_hunt(uint8_t base) {
     if (chain<4) ++chain;
     chain_distance=CHAIN_WINDOW;
     add_score(base+4*(chain-1));
-    if (action==contract && ++collected==3) {
+    if (++hunt_kills==3) {
         add_score(30);
-        contract^=1;
-        collected=0;
+        hunt_kills=0;
     }
 }
 
@@ -166,7 +184,7 @@ static uint8_t ground_y(uint8_t slot,uint8_t pixel) {
 }
 
 // Guarded shelves survive enemy defeats and stay fixed when backtracking.
-static uint8_t guarded_shelf[RING], pressure, shelf_run, landing_rest, span_guard;
+static uint8_t pressure, shelf_run, landing_rest, span_guard;
 static uint16_t next_milestone;
 static uint8_t pending_patrols, patrol_delay;
 static const uint8_t patrol_spacing[]={45,39,34,30,28,26,24,23,22,21,20,19,18};
@@ -175,15 +193,13 @@ static uint8_t shelf_height(uint8_t slot) {
     uint8_t kind=lane[slot];
     uint8_t floor_y=ground_y(slot,4);
     if (guarded_shelf[slot]) return floor_y-24;
-    kind &= ~EMBER_FLAG;
     if (kind==LOW_SPAN) return floor_y-16;
     if (kind==HIGH_SPAN || kind==UPPER_LEDGE) return floor_y-40;
-    if (kind==LEDGE || kind==EMBER) return floor_y-24;
+    if (kind==LEDGE) return floor_y-24;
     return 0;
 }
 
 static uint8_t has_floor(uint8_t kind) {
-    kind &= ~EMBER_FLAG;
     return kind!=GAP && kind!=LOW_SPAN && kind!=HIGH_SPAN;
 }
 
@@ -195,10 +211,7 @@ static uint8_t viaduct_tile(void) {
     uint8_t middle_kind=bridge_form==1 ? LOW_SPAN : HIGH_SPAN;
     if (column<=5) return LOW_SPAN;
     if (column<middle_start) return GAP;
-    if (column<=middle_end) {
-        if (column==middle_start+2) return middle_kind|EMBER_FLAG;
-        return middle_kind;
-    }
+    if (column<=middle_end) return middle_kind;
     if (column<=middle_end+span_gap) return GAP;
     if (column==middle_end+span_gap+5) {
         span_column=0;
@@ -214,6 +227,10 @@ static uint8_t viaduct_tile(void) {
 static uint8_t ground_region(void) {
     if (blend_step && blend_step<=BLEND_COLUMNS/2) return buffer_scene[scenery_buffer^1];
     return scene;
+}
+
+static uint8_t region_family(uint8_t room) {
+    return room==ROOM_WOODS ? CLIMB_WOODS : room==ROOM_COAST ? CLIMB_COAST : CLIMB_TOWER;
 }
 
 static uint8_t regional_enemy(void) {
@@ -259,7 +276,7 @@ static uint8_t next_tile(void) {
         landing_rest=5;
     }
     if (pattern==LEDGE && remaining>=4 && remaining<=8) {
-        return remaining==6 ? UPPER_LEDGE|EMBER_FLAG : UPPER_LEDGE;
+        return UPPER_LEDGE;
     }
     return pattern;
 }
@@ -267,62 +284,81 @@ static uint8_t next_tile(void) {
 static void fill_slot(uint8_t slot) {
     if (generated_columns<420) ++generated_columns;
 
-    left_edge[slot]=elevation;
-    // Traverse one elevation band per road tile. Obstacles always have level lips.
-    if (!shelf_run && clear_columns>=3 && generated_columns>=9) {
-        if (elevation==target_elevation && !plateau) {
-            uint8_t room=ground_region();
-            uint8_t roll=random_byte();
-            if (room==ROOM_COAST) {
-                target_elevation=roll&3;
-                plateau=7+random_byte()%7;
-            } else {
-                target_elevation=room==ROOM_WOODS ? (elevation+1+roll%4)%5 : 2+roll%3;
-                plateau=3+random_byte()%7;
-            }
-        }
-        if (elevation<target_elevation) ++elevation;
-        else if (elevation>target_elevation) --elevation;
-        else --plateau;
-    }
-    right_edge[slot]=elevation;
-    uint8_t open_road=clear_columns;
-    uint8_t protected_landing=landing_rest;
-    lane[slot]=next_tile();
-    enemy_time[slot]=enemy_right[slot]=0;
-    if (encounter_due) --encounter_due;
-    guarded_shelf[slot]=0;
-    uint8_t spawn=0;
-    if (shelf_run) {
-        guarded_shelf[slot]=1;
-        spawn=shelf_run==6;
-        if (pressure>=2 && shelf_run==3) lane[slot]=LEDGE|EMBER_FLAG;
-        if (!--shelf_run) {
-            clear_columns=12;
-            landing_rest=5;
-        }
-    } else if (landing_rest) {
-        --landing_rest;
-    } else if (open_road>=5 && lane[slot]==ROAD && generated_columns>=14) {
-        spawn=!encounter_due || span_guard;
+    if (climb_wait) --climb_wait;
+    if (!climb_wait && !approach_step && !blend_step && clear_columns>=5 &&
+        !span_column && !shelf_run && !landing_rest) {
+        approach_step=1;
+        clear_columns=12;
+        landing_rest=8;
+        pending_patrols=0;
         span_guard=0;
     }
-    if (spawn) {
-        lane[slot]=regional_enemy();
-        encounter_due=patrol_spacing[pressure];
-    }
-    // Each original enemy earns one follow-up on the next suitable stretch.
-    // Use fresh columns only so backtracking cannot spawn extra enemies.
-    uint8_t kind=lane[slot];
-    if (spawn || kind==BEAST || kind==KNIGHT) {
-        if (pending_patrols<255) ++pending_patrols;
-        patrol_delay=3;
-    } else if (patrol_delay) {
-        --patrol_delay;
-    } else if (pending_patrols && !protected_landing && kind==ROAD && open_road>=3) {
-        lane[slot]=regional_enemy();
-        --pending_patrols;
-        patrol_delay=3;
+    approach[slot]=approach_step;
+    if (approach_step) {
+        left_edge[slot]=right_edge[slot]=elevation;
+        lane[slot]=ROAD;
+        guarded_shelf[slot]=enemy_time[slot]=enemy_right[slot]=0;
+        if (++approach_step>CLIMB_APPROACH_COLUMNS) {
+            approach_step=0;
+            climb_wait=108+random_byte()%44;
+        }
+    } else {
+        left_edge[slot]=elevation;
+        // Traverse one elevation band per road tile. Obstacles always have level lips.
+        if (!shelf_run && clear_columns>=3 && generated_columns>=9) {
+            if (elevation==target_elevation && !plateau) {
+                uint8_t room=ground_region();
+                uint8_t roll=random_byte();
+                if (room==ROOM_COAST) {
+                    target_elevation=roll&3;
+                    plateau=7+random_byte()%7;
+                } else {
+                    target_elevation=room==ROOM_WOODS ? (elevation+1+roll%4)%5 : 2+roll%3;
+                    plateau=3+random_byte()%7;
+                }
+            }
+            if (elevation<target_elevation) ++elevation;
+            else if (elevation>target_elevation) --elevation;
+            else --plateau;
+        }
+        right_edge[slot]=elevation;
+        uint8_t open_road=clear_columns;
+        uint8_t protected_landing=landing_rest;
+        lane[slot]=next_tile();
+        enemy_time[slot]=enemy_right[slot]=0;
+        if (encounter_due) --encounter_due;
+        guarded_shelf[slot]=0;
+        uint8_t spawn=0;
+        if (shelf_run) {
+            guarded_shelf[slot]=1;
+            spawn=shelf_run==6;
+            if (!--shelf_run) {
+                clear_columns=12;
+                landing_rest=5;
+            }
+        } else if (landing_rest) {
+            --landing_rest;
+        } else if (open_road>=5 && lane[slot]==ROAD && generated_columns>=14) {
+            spawn=!encounter_due || span_guard;
+            span_guard=0;
+        }
+        if (spawn) {
+            lane[slot]=regional_enemy();
+            encounter_due=patrol_spacing[pressure];
+        }
+        // Each original enemy earns one follow-up on the next suitable stretch.
+        // Use fresh columns only so backtracking cannot spawn extra enemies.
+        uint8_t kind=lane[slot];
+        if (spawn || kind==BEAST || kind==KNIGHT) {
+            if (pending_patrols<255) ++pending_patrols;
+            patrol_delay=3;
+        } else if (patrol_delay) {
+            --patrol_delay;
+        } else if (pending_patrols && !protected_landing && kind==ROAD && open_road>=3) {
+            lane[slot]=regional_enemy();
+            --pending_patrols;
+            patrol_delay=3;
+        }
     }
     blend_at[slot]=blend_step;
     if (blend_step && ++blend_step>BLEND_COLUMNS) blend_step=0;
@@ -371,6 +407,12 @@ static void paint_column(uint16_t column,uint8_t *map) {
     }
     uint8_t height=shelf_height(slot);
     if (height) { tiles[height>>3]=SHELF; attrs[height>>3]=3; }
+    if (approach[slot]) {
+        uint16_t start=(last_gate-(CLIMB_GATE_COLUMN-1))&8191;
+        uint8_t summit=climb_finished && ((column-start)&8191)<CLIMB_APPROACH_COLUMNS;
+        climb_approach(approach[slot],region_family(buffer_scene[buffer]),
+                       14-left_edge[slot],summit,tiles,attrs);
+    }
     uint8_t map_x=column&31;
     VBK_REG=1; set_tiles(map_x,0,1,18,map,attrs);
     VBK_REG=0; set_tiles(map_x,0,1,18,map,tiles);
@@ -389,6 +431,7 @@ static void load_scenery(void) {
 }
 
 static void advance_region(void) {
+    if (approach_step) return;
     if (region_age<255) ++region_age;
     if (region_age<REGION_HISTORY) return;
     if (region_age<255 && (region_age&7)) return;
@@ -422,11 +465,17 @@ static void reset_run(void) {
     camera_frontier=run_distance=0;
     rival=best_distance;
     fell=show_details=0;
+    swing_pose=impact=impact_timer=hp_timer=0;
+    climb_active=approach_step=climb_finished=0;
+    climb_wait=58+(run_seed&7);
+    ascent_distance=backtrack_floor=0;
+    HIDE_WIN;
     seed=run_seed;
     generated_columns=elevation=plateau=camera_lift=0;
     target_elevation=2+random_byte()%3;
-    contract=random_byte()&1;
-    chain=chain_distance=collected=0;
+    // Keep the opening geometry stable for seeds from the previous version.
+    (void)random_byte();
+    chain=chain_distance=hunt_kills=0;
     frame=0;
     health=MAX_HEALTH;
     invincible=wind=0;
@@ -440,6 +489,8 @@ static void reset_run(void) {
     phase=remaining=scene=swing=buffered=0;
     scene=random_byte()%3;
     if (scene==2) scene=ROOM_SPIRES+random_byte()%3;
+    music_region=region_family(scene);
+    summit_music=0;
     buffer_scene[0]=scene;
     facing_left=attack_left=walking=0;
     origin_in_history=1;
@@ -469,10 +520,14 @@ static void move_player(uint8_t held) {
     facing_left=direction==J_LEFT;
     while (pixels--) {
         uint16_t next=scroll+x+(facing_left?-1:1);
-        uint8_t near_slot=(next>>3)&(RING-1);
+        uint16_t next_column=next>>3;
+        uint8_t near_slot=next_column&(RING-1);
+        if (!facing_left && approach[near_slot]==CLIMB_GATE_COLUMN+4 &&
+            (!climb_finished || ((next_column-last_gate)&8191)>CLIMB_APPROACH_COLUMNS)) break;
         int16_t surface=ground_y(near_slot,next&7)*16;
         if (has_floor(lane[near_slot]) && feet>surface+16) break;
         if (facing_left) {
+            if (climb_finished && camera_frontier-behind+x<=backtrack_floor+88) break;
             if (x>60 || (behind>=BACKTRACK || (origin_in_history && scroll==behind))) {
                 if (x<=12) break;
                 --x;
@@ -509,6 +564,8 @@ static void move_player(uint8_t held) {
 
 static void die(void) {
     state=DEAD;
+    show_details=0;
+    HIDE_WIN;
     run_records=0;
     if (score>best) {
         best=score;
@@ -525,6 +582,7 @@ static void die(void) {
 static void take_hit(void) {
     if (invincible) return;
     --health;
+    hp_timer=100;
     if (!health) { die(); return; }
     invincible=HIT_GRACE;
     noise(0xa3,0x58);
@@ -557,7 +615,7 @@ static uint8_t enemy_floor(uint8_t slot,int8_t offset) {
 }
 
 static void update_distance(void) {
-    uint32_t position=camera_frontier-behind+x;
+    uint32_t position=camera_frontier-behind+x+ascent_distance;
     if (position>44 && position-44>run_distance) {
         uint32_t previous=run_distance;
         run_distance=position-44;
@@ -567,33 +625,142 @@ static void update_distance(void) {
     }
 }
 
-static void simulate(uint8_t held,uint8_t pressed) {
-    int16_t before;
-    uint8_t slot, ground;
-    int16_t shelf, surface;
-    if (invincible) --invincible;
-    move_player(held);
-    update_distance();
-    slot=((uint16_t)(scroll+x)>>3)&(RING-1);
-    ground=has_floor(lane[slot]);
-    shelf=shelf_height(slot)*16;
-    surface=ground_y(slot,(scroll+x)&7)*16;
+static int16_t jump_motion(uint8_t held,uint8_t pressed) {
     if (pressed&J_A) buffered=6;
-    if (pressed&J_B && !swing) {
-        swing=24;
-        attack_left=facing_left;
-        noise(0x83,0x34);
-    }
     if (buffered && grace) {
         speed_y=-73; grounded=grace=buffered=0;
         tone(1350,0xa2,0x16);
     }
     if (!(held&J_A) && speed_y < -34) speed_y=-34;
-    before=feet;
+    int16_t before=feet;
     speed_y+=4;
     if ((held&J_DOWN) && speed_y>0 && !grounded) speed_y+=4;
     feet+=speed_y;
     grounded=0;
+    return before;
+}
+
+static void settle_jump(uint8_t family,int16_t before) {
+    if (grounded) {
+        if (feet-before>=20) noise(0x42,0x51-family*8);
+        grace=5;
+        speed_y=0;
+    } else if (grace) --grace;
+    if (buffered) --buffered;
+}
+
+static void axe_input(uint8_t pressed) {
+    if (pressed&J_B && !swing) {
+        swing=24;
+        attack_left=facing_left;
+        noise(0x83,0x34);
+    }
+    swing_pose=swing;
+}
+
+static void enter_climb(uint16_t column,uint8_t family) {
+    climb_active=1;
+    last_gate=column;
+    climb_origin=camera_frontier-behind+x+ascent_distance-44;
+    climb_landing=CLIMB_BASE;
+    climb_height=0;
+    feet=CLIMB_BASE*16;
+    speed_y=buffered=swing=swing_pose=impact_timer=0;
+    camera_lift=0;
+    grace=5;
+    x=88;
+    memcpy(climb_saved_palettes,playfield_palettes+8,sizeof(climb_saved_palettes));
+    DISPLAY_OFF;
+    climb_begin(family,(run_seed^(column>>2))%3);
+    DISPLAY_ON;
+}
+
+static void exit_climb(void) {
+    ascent_distance+=CLIMB_BASE-CLIMB_SUMMIT;
+    backtrack_floor=camera_frontier-behind;
+    climb_finished=1;
+    climb_active=0;
+    x=88;
+    feet=(int16_t)ground_y(last_gate&(RING-1),(scroll+x)&7)*16;
+    walking=0;
+    memcpy(playfield_palettes+8,climb_saved_palettes,sizeof(climb_saved_palettes));
+    DISPLAY_OFF;
+    set_bkg_palette(2,2,playfield_palettes+8);
+    for (uint8_t i=0;i<=20;++i) paint_column((scroll>>3)+i,PLAYFIELD_MAP);
+    move_bkg(scroll,0);
+    DISPLAY_ON;
+}
+
+static void simulate_climb(uint8_t held,uint8_t pressed) {
+    uint8_t direction=held&(J_LEFT|J_RIGHT);
+    uint8_t pixels=1+(frame&1);
+    walking=direction==J_LEFT || direction==J_RIGHT;
+    if (walking) {
+        facing_left=direction==J_LEFT;
+        if (facing_left && x>8) x-=pixels;
+        else if (!facing_left && x<CLIMB_EXIT_X) x+=pixels;
+    }
+    axe_input(pressed);
+    if (swing) --swing;
+    int16_t before=jump_motion(held,pressed);
+    if (speed_y>=0) {
+        uint16_t platform=climb_support(x,climb_landing,before,feet);
+        if (platform) {
+            if (platform==CLIMB_SUMMIT && climb_landing!=platform) summit_music=1;
+            climb_landing=platform;
+            grounded=1;
+            feet=platform*16;
+        }
+    }
+    settle_jump(climb_family,before);
+    int16_t height=CLIMB_BASE-(feet>>4);
+    if (height>CLIMB_BASE-CLIMB_SUMMIT) height=CLIMB_BASE-CLIMB_SUMMIT;
+    if (height>(int16_t)climb_height) {
+        uint16_t previous=climb_height;
+        climb_height=height;
+        uint32_t position=climb_origin+climb_height;
+        if (position>run_distance) run_distance=position;
+        uint8_t tiles=(climb_height>>3)-(previous>>3);
+        if (tiles) {
+            add_score(tiles);
+            if (chain_distance>tiles) chain_distance-=tiles;
+            else chain_distance=chain=0;
+        }
+        if (rival && climb_origin+previous<=rival && run_distance>rival) tone(1870,0xb3,0x14);
+    }
+    if (feet>((int16_t)climb_landing+16)*16) {
+        fell=MISSED_LEDGE;
+        die();
+    } else if (grounded && climb_landing==CLIMB_SUMMIT && x>=CLIMB_EXIT_X) {
+        exit_climb();
+    }
+}
+
+static void simulate(uint8_t held,uint8_t pressed) {
+    if (hp_timer) --hp_timer;
+    if (impact_timer) --impact_timer;
+    if (invincible) --invincible;
+    if (climb_active) {
+        simulate_climb(held,pressed);
+        return;
+    }
+    int16_t before;
+    uint8_t slot, ground;
+    int16_t shelf, surface;
+    move_player(held);
+    update_distance();
+    slot=((uint16_t)(scroll+x)>>3)&(RING-1);
+    uint16_t column=(uint16_t)(scroll+x)>>3;
+    if (grounded && approach[slot]>=CLIMB_GATE_COLUMN && approach[slot]<CLIMB_GATE_COLUMN+4 &&
+        (!climb_finished || ((column-last_gate)&8191)>CLIMB_APPROACH_COLUMNS)) {
+        enter_climb(column,region_family(buffer_scene[backdrop[slot]>>7]));
+        return;
+    }
+    ground=has_floor(lane[slot]);
+    shelf=shelf_height(slot)*16;
+    surface=ground_y(slot,(scroll+x)&7)*16;
+    axe_input(pressed);
+    before=jump_motion(held,pressed);
     if (speed_y>=0) {
         if (shelf && before<=shelf && feet>=shelf) {
             grounded=1; feet=shelf;
@@ -601,15 +768,11 @@ static void simulate(uint8_t held,uint8_t pressed) {
             grounded=1; feet=surface;
         }
     }
-    if ((lane[slot]==EMBER || (lane[slot]&EMBER_FLAG)) && feet>=shelf-160 && feet<=shelf) {
-        lane[slot]=lane[slot]==EMBER ? LEDGE : lane[slot]&~EMBER_FLAG;
-        reward(GATHER,12);
-        tone(1840,0xb2,0x16);
-    }
-    if (grounded) { grace=5; speed_y=0; }
-    else if (grace) --grace;
-    if (buffered) --buffered;
-    if (feet>=132*16) { fell=1; die(); return; }
+    uint8_t family=region_family(buffer_scene[backdrop[slot]>>7]);
+    settle_jump(family,before);
+    if (grounded && walking && !(frame&15) && !swing && !impact_timer)
+        noise(0x21,0x53-family*8);
+    if (feet>=132*16) { fell=FELL_IN_PIT; die(); return; }
     // Only columns within axe reach can touch the runner.
     for (int8_t i=-8;i<=8;++i) {
         uint8_t target=(slot+i)&(RING-1);
@@ -642,15 +805,28 @@ static void simulate(uint8_t held,uint8_t pressed) {
             feet=head;
             speed_y=-73;
             grace=grounded=0;
-            reward(HUNT,16);
+            reward_hunt(16);
             tone(1670,0xb2,0x16);
             break;
         }
         if (feet<head) continue;
         int16_t reach=attack_left ? -dx : dx;
         uint8_t blocking=kind==SENTRY && front>=0 && t<48;
-        if (!blocking && swing<=20 && swing>=14 && reach>=-1 && reach<=29) {
-            lane[target]=ROAD; reward(HUNT,kind==KNIGHT || kind==SENTRY ? 24 : 16); noise(0xb2,0x24);
+        if (swing_pose<=20 && swing_pose>=14 && reach>=-1 && reach<=29) {
+            if (blocking) {
+                impact=AXE_BLOCK;
+                impact_timer=8;
+                swing=13;
+                swing_pose=0;
+                tone(1890,0xc1,0x1a);
+                noise(0x83,0x25);
+            } else {
+                impact=AXE_HIT;
+                impact_timer=6;
+                lane[target]=ROAD;
+                reward_hunt(kind==KNIGHT || kind==SENTRY ? 24 : 16);
+                noise(0xb2,0x24);
+            }
         } else if ((dx>=-6 && dx<=6) || (thrust && front>0 && front<=21)) {
             take_hit();
             if (state==DEAD) return;
@@ -660,36 +836,59 @@ static void simulate(uint8_t held,uint8_t pressed) {
 }
 
 static void actors(void) {
-    uint8_t pose=swing>20 ? 4 : swing>=14 ? 5 : !grounded ? 3 : walking ? 1+((frame>>3)&1) : 0;
+    int16_t ry=(feet>>4)-(climb_active ? climb_camera : 0);
+    uint8_t recoil=impact_timer && impact==AXE_BLOCK;
+    uint8_t pose=recoil || swing_pose>20 ? 4 : swing_pose>=14 ? 5 : !grounded ? 3 : walking ? 1+((frame>>3)&1) : 0;
     uint8_t left=swing ? attack_left : facing_left;
     oam=0;
-    if (state!=DEAD && (state==PAUSED || !invincible || !(frame&4))) cel(hero_cels[pose],x-(left?31:17),(feet>>4)-32,48,left);
-    if (swing>=14 && swing<=20 && state==RUN) cel(cel_slash,x+(left?-33:17),(feet>>4)-25,16,left);
-    uint32_t camera=camera_frontier-behind;
-    if (rival && rival+44>=camera && rival+44-camera<160) {
-        uint8_t bx=(uint8_t)(rival+44-camera);
-        uint16_t pos=scroll+bx;
-        uint8_t slot=(pos>>3)&(RING-1);
-        uint8_t y=has_floor(lane[slot]) ? ground_y(slot,pos&7) : shelf_height(slot);
-        cel(cel_banner,bx-2,(y?y:FLOOR)-16,16,0);
+    if (state!=DEAD) {
+        int16_t hx=x-(left?31:17)+(recoil ? (left?3:-3) : 0);
+        cel(hero_cels[pose],hx,ry-32,48,left);
+        if (invincible && (frame&4) && oam) {
+            for (uint8_t i=0;i<oam;++i) set_sprite_prop(i,(get_sprite_prop(i)&~7)|2);
+        }
+        if (swing_pose>=14 && swing_pose<=20 && state==RUN) cel(cel_slash,x+(left?-33:17),ry-25,16,left);
+        if (impact_timer && state==RUN) cel(recoil ? cel_block : cel_hit,x+(left?-30:21),ry-19,8,0);
     }
+    if (climb_active) {
+        if (rival>climb_origin && rival<=climb_origin+CLIMB_BASE-CLIMB_SUMMIT) {
+            uint16_t height=rival-climb_origin;
+            cel(cel_banner,climb_banner_x(height),CLIMB_BASE-height-climb_camera-16,16,0);
+        }
+        for (uint8_t i=oam;i<last_oam;++i) hide_sprite(i);
+        last_oam=oam;
+        return;
+    }
+    uint32_t camera=camera_frontier-behind;
     for (int8_t i=-3;i<24;++i) {
         uint8_t slot=((scroll>>3)+i)&(RING-1);
         uint8_t kind=lane[slot];
         int16_t sx=(int16_t)i*8-(scroll&7)-4;
-        if (kind==EMBER || (kind&EMBER_FLAG)) cel(cel_magic,sx,shelf_height(slot)-16-((frame>>3)&1),16,0);
         if (special_enemy(kind)) {
             uint8_t t=enemy_time[slot], right=enemy_right[slot];
             int8_t offset=charge_offset(slot);
             uint8_t y=enemy_floor(slot,offset);
             sx+=offset;
-            if (t && t<25 && (t&4)) cel(cel_magic,sx,y-28,16,0);
+            uint8_t warning=t && t<(kind==SENTRY ? 35 : kind==BOAR ? 29 : 27);
+            if (warning && kind==BOAR) cel(cel_scrape,sx+(right?13:-5),y-8,8,right);
             if (kind==SENTRY) {
                 cel(beast_cels[1][t>=48],sx,y-24,16,right);
+                if (warning) cel(cel_brace,sx+(right?11:-3),y-27,8,right);
                 if (t>=35 && t<=47) cel(cel_pike,sx+(right?13:-13),y-19,16,right);
-            } else cel(kind==BOAR ? cel_boar : cel_crab,sx,y-16+(t && t<25 && (t&4) ? 1 : 0),16,right);
+            } else {
+                const uint8_t *shape=kind==BOAR ? cel_boar : warning ? cel_crab_fold : cel_crab;
+                cel(shape,sx,y-16,16,right);
+            }
         }
         if (kind>=BEAST && kind<=KNIGHT) cel(beast_cels[kind-BEAST][(frame>>4)&1],sx,ground_y(slot,4)-24,16,0);
+    }
+    uint32_t route_camera=camera+ascent_distance;
+    if (rival && rival+44>=route_camera && rival+44-route_camera<160 && rival>=ascent_distance) {
+        uint8_t bx=(uint8_t)(rival+44-route_camera);
+        uint16_t pos=scroll+bx;
+        uint8_t slot=(pos>>3)&(RING-1);
+        uint8_t y=has_floor(lane[slot]) ? ground_y(slot,pos&7) : shelf_height(slot);
+        cel(cel_banner,bx-2,(y?y:FLOOR)-16,16,0);
     }
     // The far layer drifts independently and moves at a quarter of camera speed.
     uint8_t parallax=((camera>>2)+wind)&255;
@@ -701,10 +900,6 @@ static void actors(void) {
     cel(cel_drift_bird,bird,28-(camera_lift>>1)+((frame>>4)&1),8,0);
     for (uint8_t i=oam;i<last_oam;++i) hide_sprite(i);
     last_oam=oam;
-}
-
-static void number(char *out,uint32_t n) {
-    for (uint8_t i=6;i;--i) { out[i-1]='0'+n%10; n/=10; }
 }
 
 // The CGB has no alpha blending. The alternate map puts text on the frozen
@@ -721,133 +916,31 @@ static void overlay_colors(uint8_t dim) {
     set_sprite_palette(0,8,colors);
 }
 
-static void overlay_strip(uint8_t row,const uint8_t *tiles) {
-    uint8_t attrs[OVERLAY_WIDTH];
-    uint8_t left=((scroll>>3)+1+(scroll&7 ? 1 : 0))&31;
-    uint8_t top=((uint8_t)-camera_lift>>3)+1;
-    uint8_t first=32-left;
-    if (first>OVERLAY_WIDTH) first=OVERLAY_WIDTH;
-    for (uint8_t i=0;i<OVERLAY_WIDTH;++i) attrs[i]=0x85|(tiles[i]>=MENU_DIGITS ? 8 : 0);
-    uint8_t y=(top+row)&31;
-    VBK_REG=1;
-    set_tiles(left,y,first,1,OVERLAY_MAP,attrs);
-    if (first<OVERLAY_WIDTH) set_tiles(0,y,OVERLAY_WIDTH-first,1,OVERLAY_MAP,attrs+first);
-    VBK_REG=0;
-    set_tiles(left,y,first,1,OVERLAY_MAP,tiles);
-    if (first<OVERLAY_WIDTH) set_tiles(0,y,OVERLAY_WIDTH-first,1,OVERLAY_MAP,tiles+first);
-}
-
-static void menu_word(uint8_t *line,uint8_t x,const char *text) {
-    static const char glyphs[]=UI_GLYPHS;
-    while (*text && x<OVERLAY_WIDTH) {
-        uint8_t glyph=0;
-        while (glyphs[glyph] && glyphs[glyph]!=*text) ++glyph;
-        line[x++]=glyphs[glyph] ? glyph : 0;
-        ++text;
-    }
-}
-
-static void overlay_row(uint8_t row,const char *text) {
-    uint8_t line[OVERLAY_WIDTH]={0};
-    menu_word(line,0,text);
-    overlay_strip(row,line);
-}
-
-static void menu_value(uint8_t *line,uint8_t x,uint32_t value) {
-    char digits[7]="000000";
-    if (value>999999UL) value=999999UL;
-    number(digits,value);
-    char *first=digits;
-    while (*first=='0' && first<digits+5) ++first;
-    menu_word(line,x,first);
-}
-
-static void center_row(uint8_t row,const char *text) {
-    uint8_t line[OVERLAY_WIDTH]={0};
-    menu_word(line,(OVERLAY_WIDTH-strlen(text))/2,text);
-    overlay_strip(row,line);
-}
-
-static void menu_music(void) {
-    center_row(12,music_enabled ? "SELECT MUSIC ON" : "SELECT MUSIC OFF");
-}
-
-static void stat_row(uint8_t row,const char *label,uint32_t value) {
-    uint8_t line[OVERLAY_WIDTH]={0};
-    menu_word(line,1,label);
-    menu_value(line,11,value);
-    overlay_strip(row,line);
-}
-
 static void run_card(void) {
-    if (show_details) {
-        center_row(2,"RUN STATS");
-        center_row(3,"");
-        stat_row(4,"DISTANCE",run_distance>>3);
-        stat_row(5,"BEST DIST",best_distance>>3);
-        stat_row(6,"HP /3",health);
-        stat_row(7,contract==HUNT ? "HUNT /3" : "EMBERS /3",collected);
-        stat_row(8,"CHAIN",chain);
-        center_row(9,"");
-        center_row(10,state==DEAD ? fell ? "FELL INTO PIT" : "OUT OF HEALTH" : "");
-        center_row(11,"");
-        center_row(12,state==PAUSED ? "B TITLE SCREEN" : "");
-        center_row(13,"DOWN BACK");
-        if (state==PAUSED) center_row(14,"");
-        return;
-    }
-    uint8_t line[OVERLAY_WIDTH]={0};
-    char digits[7]="000000";
-    number(digits,score);
-    uint8_t leading=0;
-    while (leading<5 && digits[leading]=='0') ++leading;
-    uint8_t left=(OVERLAY_WIDTH-(6-leading))/2;
-    center_row(2,state==PAUSED ? "PAUSED" : "RUN OVER");
-    center_row(3,"");
-    center_row(4,state==DEAD && (run_records&1) ? "NEW BEST" : "SCORE");
-    for (uint8_t row=0;row<2;++row) {
-        memset(line,0,sizeof(line));
-        for (uint8_t i=leading;i<6;++i) line[left+i-leading]=MENU_DIGITS+2*(digits[i]-'0')+row;
-        overlay_strip(5+row,line);
-    }
-    center_row(7,"");
-    if (state==PAUSED) {
-        memset(line,0,sizeof(line));
-        for (uint8_t i=0;i<MAX_HEALTH;++i) line[7+i]=i<health ? MENU_GEM : MENU_GEM_EMPTY;
-        overlay_strip(8,line);
-    } else {
-        char record_line[12]="BEST 000000";
-        number(record_line+5,best);
-        uint8_t i=5;
-        while (i<10 && record_line[i]=='0') ++i;
-        memmove(record_line+5,record_line+i,12-i);
-        center_row(8,record_line);
-    }
-    center_row(9,state==DEAD && (run_records&2) && !(run_records&1) ? "DISTANCE BEST" : "");
-    memset(line,MENU_RULE,sizeof(line));
-    overlay_strip(10,line);
-    if (state==PAUSED) {
-        center_row(11,"START RESUME");
-        menu_music();
-    } else {
-        center_row(11,"START NEW RUN");
-        center_row(12,"B REMATCH");
-    }
-    center_row(13,"DOWN STATS");
-    if (state==PAUSED) center_row(14,"B TITLE SCREEN");
+    RunCard card;
+    card.left=climb_active ? 1 : ((scroll>>3)+1+(scroll&7 ? 1 : 0))&31;
+    card.top=((climb_active ? (uint8_t)climb_camera : (uint8_t)-camera_lift)>>3)+1;
+    card.score=score;
+    card.best=best;
+    card.run_distance=run_distance;
+    card.best_distance=best_distance;
+    card.state=state;
+    card.fell=fell;
+    card.show_details=show_details;
+    card.health=health;
+    card.hunt_kills=hunt_kills;
+    card.chain=chain;
+    card.run_records=run_records;
+    card.music_enabled=music_enabled;
+    ui_draw(&card);
 }
 
 static void show_overlay(void) {
     uint16_t first=scroll>>3;
-    for (uint8_t i=0;i<=20;++i) paint_column(first+i,OVERLAY_MAP);
-    if (state==TITLE) {
-        overlay_row(4,"   HEAD LOPPER");
-        overlay_row(6,"   THE ENDLESS");
-        overlay_row(7,"       PASS");
-        overlay_row(10,"   START TO PLAY");
-    } else {
-        run_card();
-    }
+    HIDE_WIN;
+    if (climb_active) climb_view(feet>>4,OVERLAY_MAP);
+    else for (uint8_t i=0;i<=20;++i) paint_column(first+i,OVERLAY_MAP);
+    run_card();
     wait_vbl_done();
     overlay_colors(1);
     LCDC_REG|=LCDCF_BG9C00;
@@ -868,6 +961,9 @@ GATEHOUSE_ENTRY {
     cpu_fast();
     SPRITES_8x8;
     load_game_tiles();
+    climb_load_tiles();
+    move_win(7,0);
+    LCDC_REG|=LCDCF_WIN9C00;
     memcpy(playfield_palettes+12,road_palette,sizeof(road_palette));
     memcpy(playfield_palettes+20,journal_palette,sizeof(journal_palette));
     overlay_colors(0);
@@ -895,7 +991,7 @@ GATEHOUSE_ENTRY {
                 show_overlay();
             } else if (pressed&J_SELECT) {
                 music_enabled^=1;
-                if (!show_details) menu_music();
+                if (!show_details) run_card();
             } else if (pressed&J_DOWN) {
                 show_details^=1;
                 run_card();
@@ -913,6 +1009,10 @@ GATEHOUSE_ENTRY {
             }
             ++frame;
             if (!(frame&7)) ++wind;
+            if (!climb_active) {
+                uint8_t music_slot=((uint16_t)(scroll+143)>>3)&(RING-1);
+                music_region=region_family(buffer_scene[backdrop[music_slot]>>7]);
+            }
             play_music();
             simulate(held,pressed);
             if (state==DEAD) silence_music();
@@ -934,7 +1034,9 @@ GATEHOUSE_ENTRY {
             }
         }
         // Keep the tile-aligned card anchored to the camera that drew it.
-        if (!overlay_visible) {
+        if (!overlay_visible && climb_active && state==RUN) {
+            climb_view(feet>>4,PLAYFIELD_MAP);
+        } else if (!overlay_visible && !climb_active) {
             int16_t desired=66-(feet>>4);
             if (desired<0) desired=0;
             if (desired>40) desired=40;
@@ -942,6 +1044,8 @@ GATEHOUSE_ENTRY {
             else if (camera_lift>desired) --camera_lift;
             move_bkg(scroll,-camera_lift);
         }
+        if (state==RUN && hp_timer) ui_health(health);
+        else HIDE_WIN;
         actors();
         if ((state==TITLE || state==DEAD) && !overlay_visible) show_overlay();
     }
