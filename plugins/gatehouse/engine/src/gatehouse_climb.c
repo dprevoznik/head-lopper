@@ -8,7 +8,7 @@ enum { ROOT_FACE=232, SAND_FACE=236, TOWER_FACE=240, OPEN_SKY=244,
 #define CLIMB_ATTR (8 | 3)
 #define SKY_ATTR (8 | 2)
 #define PLAYFIELD ((uint8_t *)0x9800u)
-#define PLATFORM_COUNT 9
+#define PLATFORM_COUNT ((CLIMB_BASE-CLIMB_SUMMIT)/32)
 
 // Tile patterns use shared indices for shadow, rock, rim and highlight.
 static const uint8_t climb_tiles[][16] = {
@@ -37,27 +37,17 @@ static const uint8_t climb_tiles[][16] = {
     {0x08,0,0x18,0,0x38,0,0x78,0,0x08,0,0x7e,0,0x3c,0,0,0},
 };
 
-static const palette_color_t face_colors[][4] = {
-    {RGB(3,6,5),RGB(9,9,6),RGB(18,17,9),RGB(24,29,14)},
-    {RGB(7,6,9),RGB(16,10,7),RGB(23,16,9),RGB(31,27,15)},
-    {RGB(6,4,9),RGB(12,7,11),RGB(21,12,13),RGB(31,23,13)}
-};
-static const palette_color_t sky_colors[][4] = {
-    {RGB(12,19,17),RGB(9,15,13),RGB(15,22,15),RGB(21,25,18)},
-    {RGB(12,21,27),RGB(14,23,28),RGB(9,17,24),RGB(25,29,28)},
-    {RGB(19,9,13),RGB(15,7,12),RGB(22,11,12),RGB(28,18,15)}
-};
-
 // Each successive ledge rises 32 px. The widest seam is 16 px.
 static const uint8_t routes[][PLATFORM_COUNT-1] = {
-    {12, 8, 11, 6, 9, 13, 8, 12},
-    { 8, 6,  8,12,14, 9, 6, 10},
-    {11,13,  9, 5, 8, 5, 9, 13}
+    {12, 8, 11, 6, 9, 13, 8},
+    { 8, 6,  8,12,14, 9, 6},
+    {11,13,  9, 5, 8, 5, 9}
 };
 uint16_t climb_camera;
 uint8_t climb_family;
 static uint8_t climb_route;
 static uint16_t painted_row;
+static uint8_t map_origin, base_floor, sky_attr;
 
 void climb_load_tiles(void) BANKED {
     VBK_REG=1;
@@ -69,37 +59,23 @@ static uint8_t face_tile(uint8_t family) {
     return ROOT_FACE+family*4;
 }
 
-void climb_approach(uint8_t step, uint8_t family, uint8_t top, uint8_t summit,
+void climb_approach(uint8_t step, uint8_t family, uint8_t top, uint8_t summit, uint8_t route,
                     uint8_t *tiles, uint8_t *attrs) BANKED {
     uint8_t face=face_tile(family);
-    if (summit) {
-        // The former approach falls away behind the player at the rim.
-        uint8_t sky_attr=8|(attrs[0]&7);
-        for (uint8_t y=4;y<(step<CLIMB_GATE_COLUMN ? 18 : top);++y) {
-            uint8_t landmark=family==CLIMB_COAST ? FAR_WATER : family==CLIMB_WOODS ? FAR_TREES : FAR_KEEP;
-            tiles[y]=y>=10 && ((step+y)&3)!=0 ? landmark : OPEN_SKY;
-            if (family==CLIMB_COAST && step==8 && y==11) tiles[y]=FAR_SAIL;
-            attrs[y]=sky_attr;
-        }
-        if (step>=CLIMB_GATE_COLUMN) {
-            tiles[top]=face+1;
-            attrs[top]=CLIMB_ATTR;
-        }
-        return;
-    }
-    if (step>=5 && step<=8 && top>4) {
-        uint8_t ridge=top-(step-4);
-        for (uint8_t y=ridge;y<top;++y) {
-            tiles[y]=y==ridge ? face+2 : face+3;
-            attrs[y]=CLIMB_ATTR;
+    if (summit) return;
+    // Draw the actual first footholds while they scroll in on the road.
+    uint8_t col=step-1;
+    if (col>=14) {
+        for (uint8_t y=top;y<18;++y) {
+            tiles[y]=ABYSS;
+            attrs[y]=3;
         }
     }
-    if (step>=10 && step<=16 && top>=8) {
-        uint8_t first=step<13 ? top-8 : 0;
-        for (uint8_t y=first;y<top;++y) {
-            if (step<13 && y!=top-4 && y!=top-8) continue;
-            tiles[y]=step<13 ? face+1 : step==13 ? face+2 : face+((y+step)&1 ? 3 : 0);
-            attrs[y]=CLIMB_ATTR;
+    for (uint8_t level=1;level<=3 && level*4<=top;++level) {
+        uint8_t left=routes[route][level-1];
+        if (col>=left && col<left+5) {
+            tiles[top-level*4]=face+1;
+            attrs[top-level*4]=CLIMB_ATTR;
         }
     }
 }
@@ -110,15 +86,16 @@ static uint8_t ledge_left(uint8_t level) {
 
 static uint8_t ledge_right(uint8_t level) {
     if (level==0) return 14;
-    if (level==PLATFORM_COUNT) return 20;
+    if (level==PLATFORM_COUNT) return 21;
     return ledge_left(level)+5;
 }
 
 static void draw_row(uint16_t row, uint8_t *map) {
-    uint8_t tiles[20],attrs[20];
+    uint8_t tiles[21],attrs[21];
+    uint8_t map_y=(row+(base_floor-CLIMB_BASE)/8)&31;
     uint8_t face=face_tile(climb_family);
-    for (uint8_t col=0;col<20;++col) {
-        uint8_t tile=OPEN_SKY, attr=SKY_ATTR;
+    for (uint8_t col=0;col<21;++col) {
+        uint8_t tile=OPEN_SKY, attr=sky_attr;
         uint8_t break_line=16+((col*3+col/3)%5);
         if (climb_family==CLIMB_COAST && col<15) {
             if (row>=37) tile=row==37 ? FOAM : WATER;
@@ -132,42 +109,46 @@ static void draw_row(uint16_t row, uint8_t *map) {
         }
         if (tile==OPEN_SKY && row>=13 && row%7==2 && (col+row)%11<3) tile=MIST;
         uint8_t wall=climb_family==CLIMB_TOWER ? 15 : 16+((row>>2)&1);
-        if (row>=9 && row<44 && col>=wall) {
+        if (row>CLIMB_SUMMIT/8 && row<CLIMB_BASE/8 && col>=wall) {
             tile=col==wall ? face+2 : face+((row+col)&1 ? 3 : 0);
             attr=CLIMB_ATTR;
         }
-        if (row>=44 || (row>=8 && row<=44 && !(row&3))) {
-            uint8_t level=row>=44 ? 0 : (44-row)>>2;
+        if (row>=CLIMB_BASE/8 || (row>=CLIMB_SUMMIT/8 && !(row&3))) {
+            uint8_t level=row>=CLIMB_BASE/8 ? 0 : (CLIMB_BASE/8-row)>>2;
             if (col>=ledge_left(level) && col<ledge_right(level)) {
-                tile=row>44 ? face : face+1;
+                tile=row>CLIMB_BASE/8 ? face : face+1;
                 attr=CLIMB_ATTR;
             }
         }
-        if (row>8 && row<13 && col>=16) {
+        if (row>CLIMB_SUMMIT/8 && row<CLIMB_SUMMIT/8+5 && col>=16) {
             tile=face+3;
             attr=CLIMB_ATTR;
         }
         tiles[col]=tile;
         attrs[col]=attr;
     }
+    if (row<CLIMB_SUMMIT/8) summit_sky_row(map_y,map_origin,tiles,attrs);
+    uint8_t start=map_origin&31;
+    uint8_t width=start>11 ? 32-start : 21;
     VBK_REG=1;
-    set_tiles(0,row&31,20,1,map,attrs);
+    set_tiles(start,map_y,width,1,map,attrs);
+    if (width<21) set_tiles(0,map_y,21-width,1,map,attrs+width);
     VBK_REG=0;
-    set_tiles(0,row&31,20,1,map,tiles);
+    set_tiles(start,map_y,width,1,map,tiles);
+    if (width<21) set_tiles(0,map_y,21-width,1,map,tiles+width);
 }
 
-void climb_begin(uint8_t family, uint8_t route) BANKED {
+void climb_begin(uint8_t family, uint8_t route, uint16_t origin, uint8_t floor_y, uint8_t lift) BANKED {
     climb_family=family;
     climb_route=route;
-    climb_camera=CLIMB_BASE-104;
+    map_origin=(uint8_t)origin;
+    base_floor=floor_y;
+    climb_camera=CLIMB_BASE-floor_y-lift;
     painted_row=climb_camera>>3;
-    for (uint8_t p=0;p<19;++p) draw_row(painted_row+p,PLAYFIELD);
-    for (uint8_t i=0;i<4;++i) {
-        playfield_palettes[12+i]=face_colors[family][i];
-        playfield_palettes[8+i]=sky_colors[family][i];
-    }
-    set_bkg_palette(2,2,playfield_palettes+8);
-    move_bkg(0,climb_camera);
+    VBK_REG=1;
+    get_tiles(map_origin&31,0,1,1,PLAYFIELD,&sky_attr);
+    sky_attr=(sky_attr&7)|8;
+    VBK_REG=0;
 }
 
 uint16_t climb_support(uint8_t x, uint16_t landing, int16_t before, int16_t feet) BANKED {
@@ -180,23 +161,20 @@ uint16_t climb_support(uint8_t x, uint16_t landing, int16_t before, int16_t feet
     return 0;
 }
 
-void climb_view(int16_t feet, uint8_t *map) BANKED {
-    if (map!=PLAYFIELD) {
-        for (uint8_t p=0;p<19;++p) draw_row((climb_camera>>3)+p,map);
-        return;
-    }
-    int16_t target=feet-104;
-    if (target<0) target=0;
+void climb_view(int16_t feet) BANKED {
+    int16_t target=feet-base_floor;
+    // Keep the summit at the same screen height as the outgoing road.
+    if (target<CLIMB_SUMMIT-base_floor) target=CLIMB_SUMMIT-base_floor;
     if (climb_camera>(uint16_t)target) {
         uint16_t next=climb_camera>3 ? climb_camera-3 : 0;
         climb_camera=next>(uint16_t)target ? next : (uint16_t)target;
     }
     uint16_t row=climb_camera>>3;
     if (row<painted_row) {
-        draw_row(row,map);
+        draw_row(row,PLAYFIELD);
         painted_row=row;
     }
-    move_bkg(0,climb_camera);
+    SCY_REG=(uint8_t)(climb_camera+base_floor-CLIMB_BASE);
 }
 
 uint8_t climb_banner_x(uint16_t height) BANKED {

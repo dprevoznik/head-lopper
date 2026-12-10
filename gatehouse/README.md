@@ -31,7 +31,7 @@ Viaducts can have a high central landing, a low crossing with a longer opening g
 
 The ground climbs and descends across five elevations. You can walk both ways on slopes, climb onto stepped decks, or follow the lower road underneath. Ravines interrupt the road at different heights. The camera follows high jumps. The generator levels the approach to each gap so you can judge the landing. The opening is safe. The opening hills, spacing and first obstacles vary with the run seed. The cartridge saves the last seed so a new run can vary even after a power cycle. Jump to the low span, climb to the high span, then descend. Another crossing appears after two to four ordinary obstacles. Each crossing ends with twelve solid tiles. Jump input is buffered for six simulation steps and there is a short grace period after stepping off an edge.
 
-A new run can open in woods, on the coast, or at the tower. As you explore fresh ground, the generator rolls for a new region. A return trip is possible, but the next roll favors the landscape you have not just visited. Woods favor rolling hills and long upper decks, coasts favor lower shelves and longer flats, and towers favor high ground and raised crossings. Across a 24-tile approach the sky changes shade, the far scenery gives way first, and the soil, sand or masonry mixes underfoot. Returning along the route retraces the same crossing. Clouds and birds drift at a slower speed than the road. As difficulty rises, gaps widen from two tiles to at most four, obstacles come closer together, and armored enemies join the mix.
+A new run can open in woods, on the coast, or at the tower. Each region lasts until you reach the top of a climb. The next summit always leads to a different landscape, with a preference for the one you visited less recently. Woods favor rolling hills and long upper decks, coasts favor lower shelves and longer flats, and towers favor high ground and raised crossings. Clouds and birds drift at a slower speed than the road. As difficulty rises, gaps widen from two tiles to at most four, obstacles come closer together, and armored enemies join the mix.
 
 
 ## Climbing the pass
@@ -41,10 +41,10 @@ skyline. The coast climbs a sandstone sea cliff, the woods climb a root-covered
 ravine, and the tower climbs broken masonry. Hold A for the height to reach the
 next ledge and use Left or Right to line up the landing. The camera follows you
 up and new height earns distance and road points. Fall below your ledge and the
-run ends at any health. At the summit, head right to return to the endless road.
+run ends at any health. The next skyline comes into view above the last ledges. Land on the summit to enter the new region, then keep right along its road.
 On a rematch, the gold pennant can mark your previous best height.
 
-Regional music changes with the skyline. A hoof scrape, folded claws or a braced
+The new region’s musical phrase begins at the summit. A hoof scrape, folded claws or a braced
 pike signals the next enemy attack. The axe flashes on a hit and recoils with a
 clang on a block. Health appears briefly at the bottom right after damage.
 

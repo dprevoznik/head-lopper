@@ -10,7 +10,7 @@
 typedef struct {
     uint8_t scenery_tiles[2][320], scenery_attrs[2][320];
     uint8_t lane[RING], backdrop[RING], left_edge[RING], right_edge[RING];
-    uint8_t blend_at[RING], enemy_time[RING], enemy_right[RING];
+    uint8_t enemy_time[RING], enemy_right[RING];
     uint8_t approach[RING], guarded_shelf[RING];
 } GatehouseBuffers;
 

@@ -55,15 +55,12 @@ enum { ROAD, GAP, LEDGE, BEAST, KNIGHT, LOW_SPAN, HIGH_SPAN, UPPER_LEDGE, BOAR, 
 #define FLOOR 112
 #define PERCH 88
 #define BACKTRACK 832
-#define BLEND_COLUMNS 24
-// Keep both landscapes resident until the last mixed column is out of reach.
-#define REGION_HISTORY (BACKTRACK/8 + 21 + BLEND_COLUMNS)
 #define HIT_GRACE 72
 extern uint8_t scenery_buffer;
 #ifdef GATEHOUSE_STANDALONE
 extern uint8_t scenery_tiles[2][320], scenery_attrs[2][320];
 static uint8_t lane[RING], backdrop[RING], left_edge[RING], right_edge[RING];
-static uint8_t blend_at[RING], enemy_time[RING], enemy_right[RING];
+static uint8_t enemy_time[RING], enemy_right[RING];
 static uint8_t approach[RING], guarded_shelf[RING];
 #else
 #define scenery_tiles (gatehouse_buffers.scenery_tiles)
@@ -72,7 +69,6 @@ static uint8_t approach[RING], guarded_shelf[RING];
 #define backdrop (gatehouse_buffers.backdrop)
 #define left_edge (gatehouse_buffers.left_edge)
 #define right_edge (gatehouse_buffers.right_edge)
-#define blend_at (gatehouse_buffers.blend_at)
 #define enemy_time (gatehouse_buffers.enemy_time)
 #define enemy_right (gatehouse_buffers.enemy_right)
 #define approach (gatehouse_buffers.approach)
@@ -91,8 +87,7 @@ static uint8_t state, scene, phase, frame, wind;
 static uint8_t grounded, grace, buffered, swing, old_buttons, x, facing_left, attack_left, walking, origin_in_history;
 static int16_t feet, speed_y;
 static uint16_t seed, scroll, behind, idle_ticks;
-static uint8_t previous_family, region_age, blend_step, buffer_scene[2];
-static const uint8_t horizon_edge[14]={1,2,3,4,6,7,9,11,13,15,16,18,19,21};
+static uint8_t previous_family, buffer_scene[2];
 static uint32_t score,best, camera_frontier, run_distance, best_distance, rival;
 static uint8_t encounter_due, overlay_visible, fell, run_records, show_details;
 static uint16_t run_seed=0x715d, generated_columns;
@@ -103,7 +98,7 @@ static uint8_t swing_pose, impact, impact_timer, hp_timer;
 static uint8_t climb_active, approach_step, climb_wait, climb_finished;
 static uint16_t last_gate, climb_landing, climb_height;
 static uint32_t ascent_distance, climb_origin, backtrack_floor;
-static palette_color_t climb_saved_palettes[8];
+static int8_t climb_x_offset;
 #define CHAIN_WINDOW 42
 
 static uint8_t random_byte(void) {
@@ -223,18 +218,12 @@ static uint8_t viaduct_tile(void) {
     return LOW_SPAN;
 }
 
-// The skyline crosses first. Encounters and terrain follow the ground beneath it.
-static uint8_t ground_region(void) {
-    if (blend_step && blend_step<=BLEND_COLUMNS/2) return buffer_scene[scenery_buffer^1];
-    return scene;
-}
-
 static uint8_t region_family(uint8_t room) {
     return room==ROOM_WOODS ? CLIMB_WOODS : room==ROOM_COAST ? CLIMB_COAST : CLIMB_TOWER;
 }
 
 static uint8_t regional_enemy(void) {
-    uint8_t room=ground_region();
+    uint8_t room=scene;
     return room==ROOM_WOODS ? BOAR : room==ROOM_COAST ? CRAB : SENTRY;
 }
 
@@ -251,7 +240,7 @@ static uint8_t next_tile(void) {
             if (!span_column) {
                 span_column=1;
                 // Each landscape favors its own crossing, with occasional variations.
-                bridge_form=ground_region()==ROOM_COAST ? 1 : ground_region()==ROOM_WOODS ? 2 : 0;
+                bridge_form=scene==ROOM_COAST ? 1 : scene==ROOM_WOODS ? 2 : 0;
                 if (!(random_byte()&3)) bridge_form=random_byte()%3;
                 opening_gap=1+(bridge_form==1);
                 span_gap=1+(random_byte()%(route_tier>=2 ? 3 : 2));
@@ -285,7 +274,7 @@ static void fill_slot(uint8_t slot) {
     if (generated_columns<420) ++generated_columns;
 
     if (climb_wait) --climb_wait;
-    if (!climb_wait && !approach_step && !blend_step && clear_columns>=5 &&
+    if (!climb_wait && !approach_step && clear_columns>=5 &&
         !span_column && !shelf_run && !landing_rest) {
         approach_step=1;
         clear_columns=12;
@@ -307,7 +296,7 @@ static void fill_slot(uint8_t slot) {
         // Traverse one elevation band per road tile. Obstacles always have level lips.
         if (!shelf_run && clear_columns>=3 && generated_columns>=9) {
             if (elevation==target_elevation && !plateau) {
-                uint8_t room=ground_region();
+                uint8_t room=scene;
                 uint8_t roll=random_byte();
                 if (room==ROOM_COAST) {
                     target_elevation=roll&3;
@@ -360,8 +349,6 @@ static void fill_slot(uint8_t slot) {
             patrol_delay=3;
         }
     }
-    blend_at[slot]=blend_step;
-    if (blend_step && ++blend_step>BLEND_COLUMNS) blend_step=0;
     backdrop[slot]=phase|(scenery_buffer<<7);
     if (++phase==40) phase=0;
 }
@@ -373,23 +360,11 @@ static void paint_column(uint16_t column,uint8_t *map) {
     uint8_t column_phase=backdrop[slot]&63;
     uint8_t mirror=column_phase>=20;
     uint8_t source=mirror ? 39-column_phase : column_phase;
-    uint8_t step=blend_at[slot];
-    uint8_t sky_tile=SKY_BLEND_TILE+(step>>1);
     uint16_t index=source;
     for (uint8_t y=0;y<14;++y,index+=20) {
-        // The new skyline arrives before the treeline and the ground.
-        uint8_t layer=buffer;
-        if (step && step<horizon_edge[y]) layer^=1;
-        tiles[y]=scenery_tiles[layer][index]+(layer ? 64 : 0);
-        attrs[y]=scenery_palettes[layer][scenery_attrs[layer][index]]
-                 | (layer ? 0 : 8) | (mirror ? S_FLIPX : 0);
-        // Use one continuous sky behind both silhouettes. The drifting cloud
-        // sprites still cross it, independent of the eight-pixel artwork grid.
-        if (step && map==PLAYFIELD_MAP && !scenery_attrs[layer][index] &&
-            scenery_tiles[layer][index]==scenery_tiles[layer][0]) {
-            tiles[y]=sky_tile;
-            attrs[y]=8|5;
-        }
+        tiles[y]=scenery_tiles[buffer][index]+(buffer ? 64 : 0);
+        attrs[y]=scenery_palettes[buffer][scenery_attrs[buffer][index]]
+                 | (buffer ? 0 : 8) | (mirror ? S_FLIPX : 0);
     }
     for (uint8_t y=14;y<18;++y) { tiles[y]=ABYSS; attrs[y]=3; }
     if (has_floor(lane[slot])) {
@@ -398,9 +373,7 @@ static void paint_column(uint16_t column,uint8_t *map) {
         tiles[top]=left==right ? SURFACE : RAMP;
         attrs[top]=3|(left>right ? S_FLIPX : 0);
         for (uint8_t y=top+1;y<18;++y) {
-            uint8_t material=buffer;
-            if (step && step<12+(y-top)+((column+y*3)&7)) material^=1;
-            uint8_t room=buffer_scene[material];
+            uint8_t room=buffer_scene[buffer];
             tiles[y]=room==ROOM_WOODS ? SOIL_TILE : room==ROOM_COAST ? SAND_TILE : BLOCK_TILE;
             attrs[y]=3|8;
         }
@@ -411,54 +384,49 @@ static void paint_column(uint16_t column,uint8_t *map) {
         uint16_t start=(last_gate-(CLIMB_GATE_COLUMN-1))&8191;
         uint8_t summit=climb_finished && ((column-start)&8191)<CLIMB_APPROACH_COLUMNS;
         climb_approach(approach[slot],region_family(buffer_scene[buffer]),
-                       14-left_edge[slot],summit,tiles,attrs);
+                       14-left_edge[slot],summit,(run_seed^(((column-approach[slot]+CLIMB_GATE_COLUMN)&8191)>>2))%3,tiles,attrs);
     }
     uint8_t map_x=column&31;
     VBK_REG=1; set_tiles(map_x,0,1,18,map,attrs);
     VBK_REG=0; set_tiles(map_x,0,1,18,map,tiles);
     // Camera lift reveals these sky rows above the top of the map.
     VBK_REG=1;
-    for (uint8_t i=0;i<5;++i) attrs[i]=step && map==PLAYFIELD_MAP ? 8|5 : scenery_palettes[buffer][0];
+    for (uint8_t i=0;i<5;++i) attrs[i]=scenery_palettes[buffer][0];
     set_tiles(map_x,27,1,5,map,attrs);
     VBK_REG=0;
-    for (uint8_t i=0;i<5;++i) tiles[i]=step && map==PLAYFIELD_MAP ? sky_tile : buffer_scene[buffer]==ROOM_SPIRES ? GOLD_SKY : SKY;
+    for (uint8_t i=0;i<5;++i) tiles[i]=buffer_scene[buffer]==ROOM_SPIRES ? GOLD_SKY : SKY;
     set_tiles(map_x,27,1,5,map,tiles);
 }
 
-static void load_scenery(void) {
-    if (scene<3) load_room_group_0(scene);
-    else load_room_group_3(scene-ROOM_SPIRES);
+static void load_scenery(uint8_t room) {
+    if (room<3) load_room_group_0(room);
+    else load_room_group_3(room-ROOM_SPIRES);
 }
 
-static void advance_region(void) {
-    if (approach_step) return;
-    if (region_age<255) ++region_age;
-    if (region_age<REGION_HISTORY) return;
-    if (region_age<255 && (region_age&7)) return;
-    if (random_byte() >= (region_age-REGION_HISTORY)/2+12) return;
+static void prepare_summit_region(void) {
     uint8_t family=scene==ROOM_WOODS ? 0 : scene==ROOM_COAST ? 1 : 2;
     uint8_t departed=family;
     family=(family+1+(random_byte()&1))%3;
     // A return journey stays possible, but favor the unseen third landscape.
     if (family==previous_family && (random_byte()&3)) family=3-departed-family;
     previous_family=departed;
-    scene=family==0 ? ROOM_WOODS : family==1 ? ROOM_COAST : ROOM_SPIRES+random_byte()%3;
-    region_age=0;
+    uint8_t next=family==0 ? ROOM_WOODS : family==1 ? ROOM_COAST : ROOM_SPIRES+random_byte()%3;
     scenery_buffer^=1;
-    buffer_scene[scenery_buffer]=scene;
-    blend_step=1;
-    load_scenery();
-    palette_color_t a=playfield_palettes[4*scenery_palettes[scenery_buffer^1][0]+(buffer_scene[scenery_buffer^1]==ROOM_SPIRES ? 2 : 1)];
-    palette_color_t b=playfield_palettes[4*scenery_palettes[scenery_buffer][0]+(scene==ROOM_SPIRES ? 2 : 1)];
-    for (uint8_t n=0;n<4;++n) {
-        uint16_t color=0;
-        for (uint8_t shift=0;shift<=10;shift+=5) {
-            uint16_t channel=(((a>>shift)&31)*(3-n)+((b>>shift)&31)*n)/3;
-            color|=channel<<shift;
-        }
-        playfield_palettes[20+n]=color;
+    buffer_scene[scenery_buffer]=next;
+    load_scenery(next);
+}
+
+// The camera reveals the destination artwork a row at a time above the rim.
+void summit_sky_row(uint8_t y,uint8_t origin,uint8_t *tiles,uint8_t *attrs) BANKED {
+    uint8_t buffer=scenery_buffer;
+    for (uint8_t i=0;i<21;++i) {
+        uint8_t phase_x=backdrop[(origin+i)&(RING-1)]&63;
+        uint8_t mirror=phase_x>=20;
+        uint16_t index=(uint16_t)y*20+(mirror ? 39-phase_x : phase_x);
+        tiles[i]=scenery_tiles[buffer][index]+(buffer ? 64 : 0);
+        attrs[i]=scenery_palettes[buffer][scenery_attrs[buffer][index]]
+                 | (buffer ? 0 : 8) | (mirror ? S_FLIPX : 0);
     }
-    set_bkg_palette(5,1,playfield_palettes+20);
 }
 
 static void reset_run(void) {
@@ -482,8 +450,6 @@ static void reset_run(void) {
     music_step=music_tick=0;
     silence_music();
     previous_family=255;
-    region_age=REGION_HISTORY-48;
-    blend_step=0;
     scenery_buffer=0;
     scroll=behind=0;
     phase=remaining=scene=swing=buffered=0;
@@ -506,7 +472,7 @@ static void reset_run(void) {
     for (uint8_t i=0;i<RING;++i) lane[i]=ROAD;
     for (uint8_t i=0;i<=20;++i) fill_slot(i);
     DISPLAY_OFF;
-    load_scenery();
+    load_scenery(scene);
     for (uint8_t i=0;i<=20;++i) paint_column(i,PLAYFIELD_MAP);
     move_bkg(0,0);
     DISPLAY_ON;
@@ -518,6 +484,10 @@ static void move_player(uint8_t held) {
     walking=0;
     if (direction!=J_LEFT && direction!=J_RIGHT) return;
     facing_left=direction==J_LEFT;
+    if (!facing_left && x>88) {
+        --x;
+        ++pixels;
+    }
     while (pixels--) {
         uint16_t next=scroll+x+(facing_left?-1:1);
         uint16_t next_column=next>>3;
@@ -547,7 +517,6 @@ static void move_player(uint8_t held) {
             if (!(scroll&7)) {
                 uint16_t edge=(scroll>>3)+20;
                 if (first_visit) {
-                    advance_region();
                     fill_slot(edge&(RING-1));
                     if (chain_distance && !--chain_distance) chain=0;
                     add_score(1);
@@ -664,31 +633,33 @@ static void enter_climb(uint16_t column,uint8_t family) {
     climb_origin=camera_frontier-behind+x+ascent_distance-44;
     climb_landing=CLIMB_BASE;
     climb_height=0;
-    feet=CLIMB_BASE*16;
-    speed_y=buffered=swing=swing_pose=impact_timer=0;
+    uint8_t step=approach[column&(RING-1)];
+    uint16_t origin=(column+1-step)&8191;
+    uint8_t floor_y=ground_y(column&(RING-1),(scroll+x)&7);
+    climb_x_offset=(int8_t)(scroll-origin*8);
+    feet+=(int16_t)(CLIMB_BASE-floor_y)*16;
+    SCX_REG=(uint8_t)scroll;
+    prepare_summit_region();
+    climb_begin(family,(run_seed^(((origin+CLIMB_GATE_COLUMN-1)&8191)>>2))%3,
+                origin,floor_y,camera_lift);
     camera_lift=0;
-    grace=5;
-    x=88;
-    memcpy(climb_saved_palettes,playfield_palettes+8,sizeof(climb_saved_palettes));
-    DISPLAY_OFF;
-    climb_begin(family,(run_seed^(column>>2))%3);
-    DISPLAY_ON;
 }
 
 static void exit_climb(void) {
     ascent_distance+=CLIMB_BASE-CLIMB_SUMMIT;
     backtrack_floor=camera_frontier-behind;
+    scene=buffer_scene[scenery_buffer];
+    music_region=region_family(scene);
+    summit_music=1;
+    for (uint8_t i=0;i<21;++i) {
+        uint8_t slot=((scroll>>3)+i)&(RING-1);
+        backdrop[slot]=(backdrop[slot]&63)|(scenery_buffer<<7);
+    }
     climb_finished=1;
     climb_active=0;
-    x=88;
-    feet=(int16_t)ground_y(last_gate&(RING-1),(scroll+x)&7)*16;
-    walking=0;
-    memcpy(playfield_palettes+8,climb_saved_palettes,sizeof(climb_saved_palettes));
-    DISPLAY_OFF;
-    set_bkg_palette(2,2,playfield_palettes+8);
-    for (uint8_t i=0;i<=20;++i) paint_column((scroll>>3)+i,PLAYFIELD_MAP);
-    move_bkg(scroll,0);
-    DISPLAY_ON;
+    // The climb is one tile-map wrap high. Its summit and the next road
+    // share both the physical map row and screen position at this point.
+    feet=(int16_t)ground_y(((uint16_t)(scroll+x)>>3)&(RING-1),(scroll+x)&7)*16;
 }
 
 static void simulate_climb(uint8_t held,uint8_t pressed) {
@@ -704,9 +675,8 @@ static void simulate_climb(uint8_t held,uint8_t pressed) {
     if (swing) --swing;
     int16_t before=jump_motion(held,pressed);
     if (speed_y>=0) {
-        uint16_t platform=climb_support(x,climb_landing,before,feet);
+        uint16_t platform=climb_support(x+climb_x_offset,climb_landing,before,feet);
         if (platform) {
-            if (platform==CLIMB_SUMMIT && climb_landing!=platform) summit_music=1;
             climb_landing=platform;
             grounded=1;
             feet=platform*16;
@@ -731,7 +701,7 @@ static void simulate_climb(uint8_t held,uint8_t pressed) {
     if (feet>((int16_t)climb_landing+16)*16) {
         fell=MISSED_LEDGE;
         die();
-    } else if (grounded && climb_landing==CLIMB_SUMMIT && x>=CLIMB_EXIT_X) {
+    } else if (grounded && climb_landing==CLIMB_SUMMIT) {
         exit_climb();
     }
 }
@@ -751,9 +721,10 @@ static void simulate(uint8_t held,uint8_t pressed) {
     update_distance();
     slot=((uint16_t)(scroll+x)>>3)&(RING-1);
     uint16_t column=(uint16_t)(scroll+x)>>3;
-    if (grounded && approach[slot]>=CLIMB_GATE_COLUMN && approach[slot]<CLIMB_GATE_COLUMN+4 &&
+    if (approach[slot]>=CLIMB_GATE_COLUMN && approach[slot]<CLIMB_GATE_COLUMN+4 &&
         (!climb_finished || ((column-last_gate)&8191)>CLIMB_APPROACH_COLUMNS)) {
         enter_climb(column,region_family(buffer_scene[backdrop[slot]>>7]));
+        simulate_climb(held&~(J_LEFT|J_RIGHT),pressed);
         return;
     }
     ground=has_floor(lane[slot]);
@@ -853,7 +824,7 @@ static void actors(void) {
     if (climb_active) {
         if (rival>climb_origin && rival<=climb_origin+CLIMB_BASE-CLIMB_SUMMIT) {
             uint16_t height=rival-climb_origin;
-            cel(cel_banner,climb_banner_x(height),CLIMB_BASE-height-climb_camera-16,16,0);
+            cel(cel_banner,climb_banner_x(height)-climb_x_offset,CLIMB_BASE-height-climb_camera-16,16,0);
         }
         for (uint8_t i=oam;i<last_oam;++i) hide_sprite(i);
         last_oam=oam;
@@ -918,8 +889,8 @@ static void overlay_colors(uint8_t dim) {
 
 static void run_card(void) {
     RunCard card;
-    card.left=climb_active ? 1 : ((scroll>>3)+1+(scroll&7 ? 1 : 0))&31;
-    card.top=((climb_active ? (uint8_t)climb_camera : (uint8_t)-camera_lift)>>3)+1;
+    card.left=((SCX_REG>>3)+1+((SCX_REG&7)!=0))&31;
+    card.top=(SCY_REG>>3)+1;
     card.score=score;
     card.best=best;
     card.run_distance=run_distance;
@@ -936,10 +907,17 @@ static void run_card(void) {
 }
 
 static void show_overlay(void) {
-    uint16_t first=scroll>>3;
     HIDE_WIN;
-    if (climb_active) climb_view(feet>>4,OVERLAY_MAP);
-    else for (uint8_t i=0;i<=20;++i) paint_column(first+i,OVERLAY_MAP);
+    uint8_t row[32];
+    for (uint8_t bank=0;bank<2;++bank) {
+        VBK_REG=bank;
+        for (uint8_t n=0;n<19;++n) {
+            uint8_t y=((SCY_REG>>3)+n)&31;
+            get_tiles(0,y,32,1,PLAYFIELD_MAP,row);
+            set_tiles(0,y,32,1,OVERLAY_MAP,row);
+        }
+    }
+    VBK_REG=0;
     run_card();
     wait_vbl_done();
     overlay_colors(1);
@@ -1009,10 +987,6 @@ GATEHOUSE_ENTRY {
             }
             ++frame;
             if (!(frame&7)) ++wind;
-            if (!climb_active) {
-                uint8_t music_slot=((uint16_t)(scroll+143)>>3)&(RING-1);
-                music_region=region_family(buffer_scene[backdrop[music_slot]>>7]);
-            }
             play_music();
             simulate(held,pressed);
             if (state==DEAD) silence_music();
@@ -1035,7 +1009,7 @@ GATEHOUSE_ENTRY {
         }
         // Keep the tile-aligned card anchored to the camera that drew it.
         if (!overlay_visible && climb_active && state==RUN) {
-            climb_view(feet>>4,PLAYFIELD_MAP);
+            climb_view(feet>>4);
         } else if (!overlay_visible && !climb_active) {
             int16_t desired=66-(feet>>4);
             if (desired<0) desired=0;
