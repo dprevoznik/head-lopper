@@ -1,12 +1,13 @@
 #include <gb/gb.h>
 #include <gb/cgb.h>
 #include <stdint.h>
+#include <string.h>
+#include "room_art.h"
 #include "art_data.h"
+#include "gatehouse_audio.h"
 
 void load_room_group_0(uint8_t room) BANKED;
-void load_room_group_1(uint8_t room) BANKED;
 void load_room_group_3(uint8_t room) BANKED;
-void load_room_group_2(uint8_t room) BANKED;
 
 static const uint8_t *const hero_cels[] = {cel_hero_0,cel_hero_1,cel_hero_2,
                                          cel_hero_3,cel_hero_4,cel_hero_5};
@@ -28,25 +29,6 @@ static void noise(uint8_t envelope, uint8_t pitch) {
     NR44_REG = 0x80;
 }
 
-static void set_hud_tiles(uint8_t x, uint8_t y, uint8_t count, const uint8_t *tiles) {
-    VBK_REG = 0;
-    set_win_tiles(x,y,count,1,tiles);
-}
-
-static void print_hud(uint8_t x, uint8_t y, uint8_t width, const char *text) {
-    static const char glyphs[] = UI_GLYPHS;
-    uint8_t row[20], j;
-    char c;
-    for (uint8_t i=0; i<width; ++i) {
-        c = *text;
-        if (c) ++text;
-        j=0;
-        while (glyphs[j] && glyphs[j] != c) ++j;
-        row[i] = glyphs[j] ? j : 0;
-    }
-    set_hud_tiles(x,y,width,row);
-}
-
 static uint8_t oam, last_oam, camera_lift;
 
 static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8_t flip) {
@@ -55,7 +37,7 @@ static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8
     while (*shape!=255 && oam<40) {
         sx=x+(flip ? width-8-shape[0] : shape[0]);
         sy=y+shape[1]+camera_lift;
-        if (sx > -8 && sx < 160 && sy > -8 && sy < 128) {
+        if (sx > -8 && sx < 160 && sy > -8 && sy < 144) {
             attr = shape[3] | (flip ? S_FLIPX : 0);
             set_sprite_tile(oam,shape[2]);
             set_sprite_prop(oam,attr);
@@ -66,37 +48,38 @@ static void cel(const uint8_t *shape, int16_t x, int16_t y, uint8_t width, uint8
     }
 }
 
-enum { TITLE, RUN, DEAD };
+enum { TITLE, RUN, DEAD, PAUSED };
 enum { ROAD, GAP, LEDGE, EMBER, BEAST, KNIGHT, LOW_SPAN, HIGH_SPAN, UPPER_LEDGE, BOAR, CRAB, SENTRY };
-enum { SURFACE=56, STONE, ABYSS, SHELF, RAMP, SKY, GOLD_SKY };
 #define FLOOR 112
 #define PERCH 88
 #define RING 128
 #define BACKTRACK 832
-#define STRIDE 96
-#define COAST_SCORE 50
-#define TOWER_SCORE 150
-extern uint8_t scenery_tiles[320], scenery_attrs[320];
-static const uint8_t masonry[] = {
-    255,255, 255,127, 109,0, 255,0, 239,0, 239,0, 239,0, 0,0,
-    247,0, 247,0, 247,0, 0,0, 127,0, 127,0, 127,0, 0,0,
-    0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0,
-    255,255, 255,127, 126,0, 126,0, 60,0, 24,0, 0,0, 0,0,
-    1,1, 3,2, 7,4, 15,8, 31,16, 63,32, 127,64, 255,128,
-    255,0, 255,0, 255,0, 255,0, 255,0, 255,0, 255,0, 255,0,
-    0,255, 0,255, 0,255, 0,255, 0,255, 0,255, 0,255, 0,255
-};
+#define BLEND_COLUMNS 24
+// Keep both landscapes resident until the last mixed column is out of reach.
+#define REGION_HISTORY (BACKTRACK/8 + 21 + BLEND_COLUMNS)
+#define MAX_HEALTH 3
+#define HIT_GRACE 72
+extern uint8_t scenery_tiles[2][320], scenery_attrs[2][320], scenery_buffer;
+extern const uint8_t scenery_palettes[2][3];
+static const palette_color_t road_palette[]={RGB(4,5,7),RGB(12,8,7),RGB(23,15,10),RGB(31,26,16)};
+static const palette_color_t journal_palette[]={RGB(2,5,6),RGB(3,7,8),RGB(13,19,17),RGB(31,28,20)};
+static const palette_color_t epitaph_palette[]={RGB(6,3,5),RGB(10,4,6),RGB(23,11,10),RGB(31,25,17)};
+#define PLAYFIELD_MAP ((uint8_t *)0x9800u)
+#define OVERLAY_MAP ((uint8_t *)0x9c00u)
+#define OVERLAY_WIDTH 18
 static uint8_t lane[RING], backdrop[RING], clear_columns, pattern, remaining;
 // Store both edges so walking and drawing use the same eight-pixel incline.
 static uint8_t left_edge[RING], right_edge[RING];
 static uint8_t elevation, target_elevation, plateau;
-static uint8_t span_column, span_gap, obstacles_until_span, next_tower, tower_entered;
-static uint8_t state, scene, into_scene, phase, frame;
-static uint8_t grounded, grace, buffered, swing, old_buttons, x, redraw, facing_left, attack_left, walking, origin_in_history;
+static uint8_t span_column, span_gap, obstacles_until_span, health, invincible;
+static uint8_t state, scene, phase, frame, wind;
+static uint8_t grounded, grace, buffered, swing, old_buttons, x, facing_left, attack_left, walking, origin_in_history;
 static int16_t feet, speed_y;
-static uint16_t seed, scroll, behind;
+static uint16_t seed, scroll, behind, idle_ticks;
+static uint8_t previous_family, region_age, blend_step, blend_at[RING], buffer_scene[2];
+static const uint8_t horizon_edge[14]={1,2,3,4,6,7,9,11,13,15,16,18,19,21};
 static uint32_t score,best, camera_frontier, run_distance, best_distance, rival;
-static uint8_t enemy_time[RING], enemy_right[RING], encounter_due, banner_notice;
+static uint8_t enemy_time[RING], enemy_right[RING], encounter_due, overlay_visible, fell, run_records, show_details;
 static uint16_t run_seed=0x715d, generated_columns;
 static uint8_t route_tier, bridge_form, opening_gap;
 static uint8_t chain, chain_distance, contract, collected;
@@ -114,7 +97,6 @@ static uint8_t random_byte(void) {
 static void add_score(uint8_t amount) {
     if (score <= 999999UL-amount) score+=amount;
     else score=999999UL;
-    redraw=1;
 }
 
 // A chain expires by distance explored, so lining up a jump costs nothing.
@@ -156,6 +138,23 @@ static void record(uint8_t write) {
         best_distance=0;
         for (uint8_t i=0;i<4;++i) best_distance|=(uint32_t)save[9+i]<<(8*i);
     }
+    if (!write && save[16]==0xcd && save[19]==(uint8_t)(0x29^save[17]^save[18])) {
+        uint16_t saved_seed=save[17]|((uint16_t)save[18]<<8);
+        if (saved_seed) run_seed=saved_seed;
+    }
+    DISABLE_RAM_MBC5;
+}
+
+static void save_route_seed(void) {
+    volatile uint8_t *save=(volatile uint8_t *)0xa000;
+    if (*(const uint8_t *)0x149==0) return;
+    ENABLE_RAM_MBC5;
+    SWITCH_RAM_MBC5(0);
+    save[16]=0;
+    save[17]=(uint8_t)run_seed;
+    save[18]=(uint8_t)(run_seed>>8);
+    save[19]=0x29^save[17]^save[18];
+    save[16]=0xcd;
     DISABLE_RAM_MBC5;
 }
 
@@ -166,9 +165,16 @@ static uint8_t ground_y(uint8_t slot,uint8_t pixel) {
     return FLOOR-8*left;
 }
 
+// Guarded shelves survive enemy defeats and stay fixed when backtracking.
+static uint8_t guarded_shelf[RING], pressure, shelf_run, landing_rest, span_guard;
+static uint16_t next_milestone;
+static uint8_t pending_patrols, patrol_delay;
+static const uint8_t patrol_spacing[]={45,39,34,30,28,26,24,23,22,21,20,19,18};
+
 static uint8_t shelf_height(uint8_t slot) {
     uint8_t kind=lane[slot];
     uint8_t floor_y=ground_y(slot,4);
+    if (guarded_shelf[slot]) return floor_y-24;
     kind &= ~EMBER_FLAG;
     if (kind==LOW_SPAN) return floor_y-16;
     if (kind==HIGH_SPAN || kind==UPPER_LEDGE) return floor_y-40;
@@ -198,31 +204,60 @@ static uint8_t viaduct_tile(void) {
         span_column=0;
         obstacles_until_span=route_tier>=2 ? 1+random_byte()%2 : 2+random_byte()%3;
         clear_columns=12;
+        landing_rest=6;
+        span_guard=pressure>=3;
     }
     return LOW_SPAN;
+}
+
+// The skyline crosses first. Encounters and terrain follow the ground beneath it.
+static uint8_t ground_region(void) {
+    if (blend_step && blend_step<=BLEND_COLUMNS/2) return buffer_scene[scenery_buffer^1];
+    return scene;
+}
+
+static uint8_t regional_enemy(void) {
+    uint8_t room=ground_region();
+    return room==ROOM_WOODS ? BOAR : room==ROOM_COAST ? CRAB : SENTRY;
 }
 
 static uint8_t next_tile(void) {
     uint8_t choice;
     if (clear_columns) { --clear_columns; return ROAD; }
     if (!remaining) {
+        if (!span_column && pressure<12 && score>=next_milestone) {
+            ++pressure;
+            next_milestone+=250;
+            route_tier=pressure<4 ? pressure : 4;
+        }
         if (!obstacles_until_span) {
             if (!span_column) {
                 span_column=1;
-                bridge_form=random_byte()%3;
+                // Each landscape favors its own crossing, with occasional variations.
+                bridge_form=ground_region()==ROOM_COAST ? 1 : ground_region()==ROOM_WOODS ? 2 : 0;
+                if (!(random_byte()&3)) bridge_form=random_byte()%3;
                 opening_gap=1+(bridge_form==1);
                 span_gap=1+(random_byte()%(route_tier>=2 ? 3 : 2));
             }
             return viaduct_tile();
         }
         --obstacles_until_span;
+        if (pressure && random_byte()<48+8*pressure) {
+            // A continuous upper shelf bypasses a single guard on solid ground.
+            shelf_run=12;
+            clear_columns=12;
+            return ROAD;
+        }
         choice=random_byte()%4;
         pattern=choice==0 ? LEDGE : choice==1 ? BEAST : GAP;
         if (route_tier>=2 && choice==1 && (random_byte()&1)) pattern=KNIGHT;
         remaining=pattern==GAP ? 2+(route_tier>=1 && (random_byte()&1))+(route_tier>=4)
                   : pattern==LEDGE ? 14 : 1;
     }
-    if (--remaining==0) clear_columns=10+(random_byte()%7)+(4-route_tier);
+    if (--remaining==0) {
+        clear_columns=10+(random_byte()%7)+(4-route_tier);
+        landing_rest=5;
+    }
     if (pattern==LEDGE && remaining>=4 && remaining<=8) {
         return remaining==6 ? UPPER_LEDGE|EMBER_FLAG : UPPER_LEDGE;
     }
@@ -231,13 +266,20 @@ static uint8_t next_tile(void) {
 
 static void fill_slot(uint8_t slot) {
     if (generated_columns<420) ++generated_columns;
-    route_tier=(generated_columns>=72)+(generated_columns>=140)+(generated_columns>=260)+(generated_columns>=400);
+
     left_edge[slot]=elevation;
     // Traverse one elevation band per road tile. Obstacles always have level lips.
-    if (clear_columns>=3 && generated_columns>=9) {
+    if (!shelf_run && clear_columns>=3 && generated_columns>=9) {
         if (elevation==target_elevation && !plateau) {
-            target_elevation=(elevation+1+random_byte()%4)%5;
-            plateau=3+random_byte()%7;
+            uint8_t room=ground_region();
+            uint8_t roll=random_byte();
+            if (room==ROOM_COAST) {
+                target_elevation=roll&3;
+                plateau=7+random_byte()%7;
+            } else {
+                target_elevation=room==ROOM_WOODS ? (elevation+1+roll%4)%5 : 2+roll%3;
+                plateau=3+random_byte()%7;
+            }
         }
         if (elevation<target_elevation) ++elevation;
         else if (elevation>target_elevation) --elevation;
@@ -245,81 +287,178 @@ static void fill_slot(uint8_t slot) {
     }
     right_edge[slot]=elevation;
     uint8_t open_road=clear_columns;
+    uint8_t protected_landing=landing_rest;
     lane[slot]=next_tile();
     enemy_time[slot]=enemy_right[slot]=0;
     if (encounter_due) --encounter_due;
-    if (!encounter_due && open_road>=5 && lane[slot]==ROAD && generated_columns>=14) {
-        lane[slot]=scene==ROOM_WOODS ? BOAR : scene==ROOM_COAST ? CRAB : SENTRY;
-        encounter_due=45;
+    guarded_shelf[slot]=0;
+    uint8_t spawn=0;
+    if (shelf_run) {
+        guarded_shelf[slot]=1;
+        spawn=shelf_run==6;
+        if (pressure>=2 && shelf_run==3) lane[slot]=LEDGE|EMBER_FLAG;
+        if (!--shelf_run) {
+            clear_columns=12;
+            landing_rest=5;
+        }
+    } else if (landing_rest) {
+        --landing_rest;
+    } else if (open_road>=5 && lane[slot]==ROAD && generated_columns>=14) {
+        spawn=!encounter_due || span_guard;
+        span_guard=0;
     }
-    backdrop[slot]=phase;
+    if (spawn) {
+        lane[slot]=regional_enemy();
+        encounter_due=patrol_spacing[pressure];
+    }
+    // Each original enemy earns one follow-up on the next suitable stretch.
+    // Use fresh columns only so backtracking cannot spawn extra enemies.
+    uint8_t kind=lane[slot];
+    if (spawn || kind==BEAST || kind==KNIGHT) {
+        if (pending_patrols<255) ++pending_patrols;
+        patrol_delay=3;
+    } else if (patrol_delay) {
+        --patrol_delay;
+    } else if (pending_patrols && !protected_landing && kind==ROAD && open_road>=3) {
+        lane[slot]=regional_enemy();
+        --pending_patrols;
+        patrol_delay=3;
+    }
+    blend_at[slot]=blend_step;
+    if (blend_step && ++blend_step>BLEND_COLUMNS) blend_step=0;
+    backdrop[slot]=phase|(scenery_buffer<<7);
     if (++phase==40) phase=0;
 }
 
-static void paint_column(uint16_t column) {
+static void paint_column(uint16_t column,uint8_t *map) {
     uint8_t slot=column&(RING-1);
-    uint8_t tiles[16], attrs[16];
-    uint8_t mirror=backdrop[slot]>=20;
-    uint8_t source=mirror ? 39-backdrop[slot] : backdrop[slot];
+    uint8_t tiles[18], attrs[18];
+    uint8_t buffer=backdrop[slot]>>7;
+    uint8_t column_phase=backdrop[slot]&63;
+    uint8_t mirror=column_phase>=20;
+    uint8_t source=mirror ? 39-column_phase : column_phase;
+    uint8_t step=blend_at[slot];
+    uint8_t sky_tile=SKY_BLEND_TILE+(step>>1);
     uint16_t index=source;
     for (uint8_t y=0;y<14;++y,index+=20) {
-        tiles[y]=scenery_tiles[index];
-        attrs[y]=scenery_attrs[index]^(mirror?S_FLIPX:0);
+        // The new skyline arrives before the treeline and the ground.
+        uint8_t layer=buffer;
+        if (step && step<horizon_edge[y]) layer^=1;
+        tiles[y]=scenery_tiles[layer][index]+(layer ? 64 : 0);
+        attrs[y]=scenery_palettes[layer][scenery_attrs[layer][index]]
+                 | (layer ? 0 : 8) | (mirror ? S_FLIPX : 0);
+        // Use one continuous sky behind both silhouettes. The drifting cloud
+        // sprites still cross it, independent of the eight-pixel artwork grid.
+        if (step && map==PLAYFIELD_MAP && !scenery_attrs[layer][index] &&
+            scenery_tiles[layer][index]==scenery_tiles[layer][0]) {
+            tiles[y]=sky_tile;
+            attrs[y]=8|5;
+        }
     }
-    tiles[14]=tiles[15]=ABYSS;
-    attrs[14]=attrs[15]=3;
+    for (uint8_t y=14;y<18;++y) { tiles[y]=ABYSS; attrs[y]=3; }
     if (has_floor(lane[slot])) {
         uint8_t left=left_edge[slot], right=right_edge[slot];
         uint8_t top=14-(left>right?left:right);
         tiles[top]=left==right ? SURFACE : RAMP;
         attrs[top]=3|(left>right ? S_FLIPX : 0);
-        for (uint8_t y=top+1;y<16;++y) { tiles[y]=STONE; attrs[y]=3; }
+        for (uint8_t y=top+1;y<18;++y) {
+            uint8_t material=buffer;
+            if (step && step<12+(y-top)+((column+y*3)&7)) material^=1;
+            uint8_t room=buffer_scene[material];
+            tiles[y]=room==ROOM_WOODS ? SOIL_TILE : room==ROOM_COAST ? SAND_TILE : BLOCK_TILE;
+            attrs[y]=3|8;
+        }
     }
     uint8_t height=shelf_height(slot);
     if (height) { tiles[height>>3]=SHELF; attrs[height>>3]=3; }
-    VBK_REG=1; set_bkg_tiles(column&31,0,1,16,attrs);
-    VBK_REG=0; set_bkg_tiles(column&31,0,1,16,tiles);
+    uint8_t map_x=column&31;
+    VBK_REG=1; set_tiles(map_x,0,1,18,map,attrs);
+    VBK_REG=0; set_tiles(map_x,0,1,18,map,tiles);
+    // Camera lift reveals these sky rows above the top of the map.
+    VBK_REG=1;
+    for (uint8_t i=0;i<5;++i) attrs[i]=step && map==PLAYFIELD_MAP ? 8|5 : scenery_palettes[buffer][0];
+    set_tiles(map_x,27,1,5,map,attrs);
+    VBK_REG=0;
+    for (uint8_t i=0;i<5;++i) tiles[i]=step && map==PLAYFIELD_MAP ? sky_tile : buffer_scene[buffer]==ROOM_SPIRES ? GOLD_SKY : SKY;
+    set_tiles(map_x,27,1,5,map,tiles);
 }
 
-static void scenery(void) {
-    DISPLAY_OFF;
+static void load_scenery(void) {
     if (scene<3) load_room_group_0(scene);
-    else if (scene<6) load_room_group_1(scene-3);
-    else if (scene<ROOM_SPIRES) load_room_group_2(scene-6);
     else load_room_group_3(scene-ROOM_SPIRES);
-    for (uint8_t i=0;i<=20;++i) paint_column((scroll>>3)+i);
-    VBK_REG=1;
-    fill_bkg_rect(0,27,32,5,0);
-    VBK_REG=0;
-    fill_bkg_rect(0,27,32,5,scene==ROOM_SPIRES ? GOLD_SKY : SKY);
-    move_bkg(scroll,-camera_lift);
-    DISPLAY_ON;
+}
+
+static void advance_region(void) {
+    if (region_age<255) ++region_age;
+    if (region_age<REGION_HISTORY) return;
+    if (region_age<255 && (region_age&7)) return;
+    if (random_byte() >= (region_age-REGION_HISTORY)/2+12) return;
+    uint8_t family=scene==ROOM_WOODS ? 0 : scene==ROOM_COAST ? 1 : 2;
+    uint8_t departed=family;
+    family=(family+1+(random_byte()&1))%3;
+    // A return journey stays possible, but favor the unseen third landscape.
+    if (family==previous_family && (random_byte()&3)) family=3-departed-family;
+    previous_family=departed;
+    scene=family==0 ? ROOM_WOODS : family==1 ? ROOM_COAST : ROOM_SPIRES+random_byte()%3;
+    region_age=0;
+    scenery_buffer^=1;
+    buffer_scene[scenery_buffer]=scene;
+    blend_step=1;
+    load_scenery();
+    palette_color_t a=playfield_palettes[4*scenery_palettes[scenery_buffer^1][0]+(buffer_scene[scenery_buffer^1]==ROOM_SPIRES ? 2 : 1)];
+    palette_color_t b=playfield_palettes[4*scenery_palettes[scenery_buffer][0]+(scene==ROOM_SPIRES ? 2 : 1)];
+    for (uint8_t n=0;n<4;++n) {
+        uint16_t color=0;
+        for (uint8_t shift=0;shift<=10;shift+=5) {
+            uint16_t channel=(((a>>shift)&31)*(3-n)+((b>>shift)&31)*n)/3;
+            color|=channel<<shift;
+        }
+        playfield_palettes[20+n]=color;
+    }
+    set_bkg_palette(5,1,playfield_palettes+20);
 }
 
 static void reset_run(void) {
     camera_frontier=run_distance=0;
     rival=best_distance;
-    banner_notice=0;
-    encounter_due=14;
+    fell=show_details=0;
     seed=run_seed;
     generated_columns=elevation=plateau=camera_lift=0;
     target_elevation=2+random_byte()%3;
     contract=random_byte()&1;
     chain=chain_distance=collected=0;
     frame=0;
-    tower_entered=0;
-    next_tower=ROOM_SPIRES;
+    health=MAX_HEALTH;
+    invincible=wind=0;
+    music_step=music_tick=0;
+    silence_music();
+    previous_family=255;
+    region_age=REGION_HISTORY-48;
+    blend_step=0;
+    scenery_buffer=0;
     scroll=behind=0;
-    into_scene=phase=remaining=scene=swing=buffered=0;
+    phase=remaining=scene=swing=buffered=0;
+    scene=random_byte()%3;
+    if (scene==2) scene=ROOM_SPIRES+random_byte()%3;
+    buffer_scene[0]=scene;
     facing_left=attack_left=walking=0;
     origin_in_history=1;
-    span_column=obstacles_until_span=0;
-    clear_columns=18;
+    span_column=0;
+    clear_columns=20+random_byte()%9;
+    pending_patrols=patrol_delay=0;
+    encounter_due=14+random_byte()%3;
+    obstacles_until_span=random_byte()%3;
     x=44; feet=FLOOR*16; speed_y=0; grounded=1; grace=5;
-    score=0; redraw=1;
+    pressure=route_tier=shelf_run=landing_rest=span_guard=0;
+    next_milestone=250;
+    score=0;
     for (uint8_t i=0;i<RING;++i) lane[i]=ROAD;
     for (uint8_t i=0;i<=20;++i) fill_slot(i);
-    scenery();
+    DISPLAY_OFF;
+    load_scenery();
+    for (uint8_t i=0;i<=20;++i) paint_column(i,PLAYFIELD_MAP);
+    move_bkg(0,0);
+    DISPLAY_ON;
 }
 
 static void move_player(uint8_t held) {
@@ -340,7 +479,7 @@ static void move_player(uint8_t held) {
             } else {
                 --scroll;
                 ++behind;
-                if ((scroll&7)==7) paint_column(scroll>>3);
+                if ((scroll&7)==7) paint_column(scroll>>3,PLAYFIELD_MAP);
             }
         } else if (x<88) {
             ++x;
@@ -353,18 +492,13 @@ static void move_player(uint8_t held) {
             if (!(scroll&7)) {
                 uint16_t edge=(scroll>>3)+20;
                 if (first_visit) {
+                    advance_region();
                     fill_slot(edge&(RING-1));
                     if (chain_distance && !--chain_distance) chain=0;
                     add_score(1);
-                    ++into_scene;
-                    if (tower_entered && into_scene==STRIDE) {
-                        into_scene=0;
-                        scene=next_tower;
-                        if (++next_tower==ROOM_COUNT) next_tower=ROOM_SPIRES;
-                        scenery();
-                    }
+
                 }
-                paint_column(edge);
+                paint_column(edge,PLAYFIELD_MAP);
             }
         }
         if (grounded && has_floor(lane[near_slot]) && feet>=surface-16 && feet<=surface+16) feet=surface;
@@ -374,11 +508,27 @@ static void move_player(uint8_t held) {
 }
 
 static void die(void) {
-    state=DEAD; redraw=1;
-    if (score>best) best=score;
-    if (run_distance>best_distance) best_distance=run_distance;
+    state=DEAD;
+    run_records=0;
+    if (score>best) {
+        best=score;
+        run_records=1;
+    }
+    if (run_distance>best_distance) {
+        best_distance=run_distance;
+        run_records|=2;
+    }
     record(1);
     noise(0xd4,0x48);
+}
+
+static void take_hit(void) {
+    if (invincible) return;
+    --health;
+    if (!health) { die(); return; }
+    invincible=HIT_GRACE;
+    noise(0xa3,0x58);
+    tone(1350,0x82,0x2b);
 }
 
 static uint8_t special_enemy(uint8_t kind) {
@@ -412,18 +562,16 @@ static void update_distance(void) {
         uint32_t previous=run_distance;
         run_distance=position-44;
         if (rival && previous<=rival && run_distance>rival) {
-            banner_notice=75;
-            redraw=1;
             tone(1870,0xb3,0x14);
         }
     }
-    if (banner_notice && !--banner_notice) redraw=1;
 }
 
 static void simulate(uint8_t held,uint8_t pressed) {
     int16_t before;
     uint8_t slot, ground;
     int16_t shelf, surface;
+    if (invincible) --invincible;
     move_player(held);
     update_distance();
     slot=((uint16_t)(scroll+x)>>3)&(RING-1);
@@ -431,7 +579,11 @@ static void simulate(uint8_t held,uint8_t pressed) {
     shelf=shelf_height(slot)*16;
     surface=ground_y(slot,(scroll+x)&7)*16;
     if (pressed&J_A) buffered=6;
-    if (pressed&J_B && !swing) { swing=24; attack_left=facing_left; }
+    if (pressed&J_B && !swing) {
+        swing=24;
+        attack_left=facing_left;
+        noise(0x83,0x34);
+    }
     if (buffered && grace) {
         speed_y=-73; grounded=grace=buffered=0;
         tone(1350,0xa2,0x16);
@@ -457,7 +609,7 @@ static void simulate(uint8_t held,uint8_t pressed) {
     if (grounded) { grace=5; speed_y=0; }
     else if (grace) --grace;
     if (buffered) --buffered;
-    if (feet>=132*16) { die(); return; }
+    if (feet>=132*16) { fell=1; die(); return; }
     // Only columns within axe reach can touch the runner.
     for (int8_t i=-8;i<=8;++i) {
         uint8_t target=(slot+i)&(RING-1);
@@ -468,6 +620,15 @@ static void simulate(uint8_t held,uint8_t pressed) {
         if (special_enemy(kind) && (t || (dx>=-52 && dx<=52))) {
             if (!t) enemy_right[target]=dx<0;
             t=enemy_time[target]=t==100 ? 0 : t+1;
+            if (t==1) {
+                if (kind==BOAR) tone(1200,0x63,0x23);
+                else if (kind==CRAB) tone(1580,0x53,0x16);
+                else tone(1740,0x64,0x29);
+            }
+            if (kind==BOAR && t==29) noise(0x92,0x53);
+            if (kind==CRAB && t==27) tone(1430,0x84,0x15);
+            if (kind==CRAB && t==59) noise(0x62,0x43);
+            if (kind==SENTRY && t==35) noise(0x83,0x24);
         }
         int8_t offset=charge_offset(target);
         dx+=offset;
@@ -490,7 +651,10 @@ static void simulate(uint8_t held,uint8_t pressed) {
         uint8_t blocking=kind==SENTRY && front>=0 && t<48;
         if (!blocking && swing<=20 && swing>=14 && reach>=-1 && reach<=29) {
             lane[target]=ROAD; reward(HUNT,kind==KNIGHT || kind==SENTRY ? 24 : 16); noise(0xb2,0x24);
-        } else if ((dx>=-6 && dx<=6) || (thrust && front>0 && front<=21)) { die(); return; }
+        } else if ((dx>=-6 && dx<=6) || (thrust && front>0 && front<=21)) {
+            take_hit();
+            if (state==DEAD) return;
+        }
     }
     if (swing) --swing;
 }
@@ -499,7 +663,7 @@ static void actors(void) {
     uint8_t pose=swing>20 ? 4 : swing>=14 ? 5 : !grounded ? 3 : walking ? 1+((frame>>3)&1) : 0;
     uint8_t left=swing ? attack_left : facing_left;
     oam=0;
-    if (state!=DEAD) cel(hero_cels[pose],x-(left?31:17),(feet>>4)-32,48,left);
+    if (state!=DEAD && (state==PAUSED || !invincible || !(frame&4))) cel(hero_cels[pose],x-(left?31:17),(feet>>4)-32,48,left);
     if (swing>=14 && swing<=20 && state==RUN) cel(cel_slash,x+(left?-33:17),(feet>>4)-25,16,left);
     uint32_t camera=camera_frontier-behind;
     if (rival && rival+44>=camera && rival+44-camera<160) {
@@ -527,6 +691,14 @@ static void actors(void) {
         }
         if (kind>=BEAST && kind<=KNIGHT) cel(beast_cels[kind-BEAST][(frame>>4)&1],sx,ground_y(slot,4)-24,16,0);
     }
+    // The far layer drifts independently and moves at a quarter of camera speed.
+    uint8_t parallax=((camera>>2)+wind)&255;
+    int16_t cloud=(uint8_t)(30-parallax);
+    if (cloud>232) cloud-=256;
+    cel(cel_drift_cloud,cloud,12-(camera_lift>>1),24,0);
+    int16_t bird=(uint8_t)(154-parallax);
+    if (bird>248) bird-=256;
+    cel(cel_drift_bird,bird,28-(camera_lift>>1)+((frame>>4)&1),8,0);
     for (uint8_t i=oam;i<last_oam;++i) hide_sprite(i);
     last_oam=oam;
 }
@@ -535,94 +707,242 @@ static void number(char *out,uint32_t n) {
     for (uint8_t i=6;i;--i) { out[i-1]='0'+n%10; n/=10; }
 }
 
-static void hud(void) {
-    char live[]="RUN 000000";
-    char high[]="BEST 000000";
-    if (!redraw) return;
-    redraw=0;
-    number(live+4,score); number(high+5,best);
-    if (state==TITLE) {
-        print_hud(0,0,20,"HEAD LOPPER  / START");
-        print_hud(0,1,20,"A JUMP   B AXE");
-    } else if (state==DEAD) {
-        print_hud(0,0,2,"R "); print_hud(2,0,6,live+4); print_hud(8,0,1," "); print_hud(9,0,11,high);
-        print_hud(0,1,20,"START NEW  B REMATCH");
-    } else {
-        print_hud(0,0,2,"R ");
-        print_hud(2,0,6,live+4);
-        print_hud(8,0,1," ");
-        print_hud(9,0,11,high);
-        char meter[]="0/3   CHAIN 0";
-        meter[0]='0'+collected;
-        meter[12]='0'+chain;
-        if (banner_notice) { print_hud(0,1,20,"DISTANCE RECORD!"); return; }
-        print_hud(0,1,7,contract==HUNT ? "HUNT" : "EMBERS");
-        print_hud(7,1,13,meter);
+// The CGB has no alpha blending. The alternate map puts text on the frozen
+// scene while dimming the original palettes across the entire display.
+static void overlay_colors(uint8_t dim) {
+    palette_color_t colors[32];
+    memcpy(colors,playfield_palettes,sizeof(colors));
+    if (dim) {
+        for (uint8_t i=0;i<32;++i) colors[i]=(colors[i]>>1)&0x3defu;
+        memcpy(colors+20,state==DEAD ? epitaph_palette : journal_palette,sizeof(journal_palette));
     }
+    set_bkg_palette(0,8,colors);
+    for (uint8_t i=0;i<32;++i) colors[i]=dim ? (obj_palettes[i]>>1)&0x3defu : obj_palettes[i];
+    set_sprite_palette(0,8,colors);
+}
+
+static void overlay_strip(uint8_t row,const uint8_t *tiles) {
+    uint8_t attrs[OVERLAY_WIDTH];
+    uint8_t left=((scroll>>3)+1+(scroll&7 ? 1 : 0))&31;
+    uint8_t top=((uint8_t)-camera_lift>>3)+1;
+    uint8_t first=32-left;
+    if (first>OVERLAY_WIDTH) first=OVERLAY_WIDTH;
+    for (uint8_t i=0;i<OVERLAY_WIDTH;++i) attrs[i]=0x85|(tiles[i]>=MENU_DIGITS ? 8 : 0);
+    uint8_t y=(top+row)&31;
+    VBK_REG=1;
+    set_tiles(left,y,first,1,OVERLAY_MAP,attrs);
+    if (first<OVERLAY_WIDTH) set_tiles(0,y,OVERLAY_WIDTH-first,1,OVERLAY_MAP,attrs+first);
+    VBK_REG=0;
+    set_tiles(left,y,first,1,OVERLAY_MAP,tiles);
+    if (first<OVERLAY_WIDTH) set_tiles(0,y,OVERLAY_WIDTH-first,1,OVERLAY_MAP,tiles+first);
+}
+
+static void menu_word(uint8_t *line,uint8_t x,const char *text) {
+    static const char glyphs[]=UI_GLYPHS;
+    while (*text && x<OVERLAY_WIDTH) {
+        uint8_t glyph=0;
+        while (glyphs[glyph] && glyphs[glyph]!=*text) ++glyph;
+        line[x++]=glyphs[glyph] ? glyph : 0;
+        ++text;
+    }
+}
+
+static void overlay_row(uint8_t row,const char *text) {
+    uint8_t line[OVERLAY_WIDTH]={0};
+    menu_word(line,0,text);
+    overlay_strip(row,line);
+}
+
+static void menu_value(uint8_t *line,uint8_t x,uint32_t value) {
+    char digits[7]="000000";
+    if (value>999999UL) value=999999UL;
+    number(digits,value);
+    char *first=digits;
+    while (*first=='0' && first<digits+5) ++first;
+    menu_word(line,x,first);
+}
+
+static void center_row(uint8_t row,const char *text) {
+    uint8_t line[OVERLAY_WIDTH]={0};
+    menu_word(line,(OVERLAY_WIDTH-strlen(text))/2,text);
+    overlay_strip(row,line);
+}
+
+static void menu_music(void) {
+    center_row(12,music_enabled ? "SELECT MUSIC ON" : "SELECT MUSIC OFF");
+}
+
+static void stat_row(uint8_t row,const char *label,uint32_t value) {
+    uint8_t line[OVERLAY_WIDTH]={0};
+    menu_word(line,1,label);
+    menu_value(line,11,value);
+    overlay_strip(row,line);
+}
+
+static void run_card(void) {
+    if (show_details) {
+        center_row(2,"RUN STATS");
+        center_row(3,"");
+        stat_row(4,"DISTANCE",run_distance>>3);
+        stat_row(5,"BEST DIST",best_distance>>3);
+        stat_row(6,"HP /3",health);
+        stat_row(7,contract==HUNT ? "HUNT /3" : "EMBERS /3",collected);
+        stat_row(8,"CHAIN",chain);
+        center_row(9,"");
+        center_row(10,state==DEAD ? fell ? "FELL INTO PIT" : "OUT OF HEALTH" : "");
+        center_row(11,"");
+        center_row(12,state==PAUSED ? "B TITLE SCREEN" : "");
+        center_row(13,"DOWN BACK");
+        if (state==PAUSED) center_row(14,"");
+        return;
+    }
+    uint8_t line[OVERLAY_WIDTH]={0};
+    char digits[7]="000000";
+    number(digits,score);
+    uint8_t leading=0;
+    while (leading<5 && digits[leading]=='0') ++leading;
+    uint8_t left=(OVERLAY_WIDTH-(6-leading))/2;
+    center_row(2,state==PAUSED ? "PAUSED" : "RUN OVER");
+    center_row(3,"");
+    center_row(4,state==DEAD && (run_records&1) ? "NEW BEST" : "SCORE");
+    for (uint8_t row=0;row<2;++row) {
+        memset(line,0,sizeof(line));
+        for (uint8_t i=leading;i<6;++i) line[left+i-leading]=MENU_DIGITS+2*(digits[i]-'0')+row;
+        overlay_strip(5+row,line);
+    }
+    center_row(7,"");
+    if (state==PAUSED) {
+        memset(line,0,sizeof(line));
+        for (uint8_t i=0;i<MAX_HEALTH;++i) line[7+i]=i<health ? MENU_GEM : MENU_GEM_EMPTY;
+        overlay_strip(8,line);
+    } else {
+        char record_line[12]="BEST 000000";
+        number(record_line+5,best);
+        uint8_t i=5;
+        while (i<10 && record_line[i]=='0') ++i;
+        memmove(record_line+5,record_line+i,12-i);
+        center_row(8,record_line);
+    }
+    center_row(9,state==DEAD && (run_records&2) && !(run_records&1) ? "DISTANCE BEST" : "");
+    memset(line,MENU_RULE,sizeof(line));
+    overlay_strip(10,line);
+    if (state==PAUSED) {
+        center_row(11,"START RESUME");
+        menu_music();
+    } else {
+        center_row(11,"START NEW RUN");
+        center_row(12,"B REMATCH");
+    }
+    center_row(13,"DOWN STATS");
+    if (state==PAUSED) center_row(14,"B TITLE SCREEN");
+}
+
+static void show_overlay(void) {
+    uint16_t first=scroll>>3;
+    for (uint8_t i=0;i<=20;++i) paint_column(first+i,OVERLAY_MAP);
+    if (state==TITLE) {
+        overlay_row(4,"   HEAD LOPPER");
+        overlay_row(6,"   THE ENDLESS");
+        overlay_row(7,"       PASS");
+        overlay_row(10,"   START TO PLAY");
+    } else {
+        run_card();
+    }
+    wait_vbl_done();
+    overlay_colors(1);
+    LCDC_REG|=LCDCF_BG9C00;
+    overlay_visible=1;
+}
+
+static void hide_overlay(void) {
+    LCDC_REG&=~LCDCF_BG9C00;
+    overlay_colors(0);
+    overlay_visible=0;
 }
 
 #ifndef GATEHOUSE_ENTRY
 #define GATEHOUSE_ENTRY void main(void)
 #endif
 GATEHOUSE_ENTRY {
-    uint8_t attrs[20];
     DISPLAY_OFF;
     cpu_fast();
     SPRITES_8x8;
-    VBK_REG=0;
-    set_sprite_data(0,sizeof(sprite_tiles_0)/16,sprite_tiles_0);
-    set_bkg_data(0,sizeof(ui_tiles)/16,ui_tiles);
-    set_bkg_data(SURFACE,sizeof(masonry)/16,masonry);
-    VBK_REG=1;
-#ifdef EXTRA_OBJECT_TILES
-    set_sprite_data(0,sizeof(sprite_tiles_1)/16,sprite_tiles_1);
-#endif
-    for (uint8_t i=0;i<20;++i) attrs[i]=5;
-    set_win_tiles(0,0,20,1,attrs); set_win_tiles(0,1,20,1,attrs);
-    VBK_REG=0;
-    set_sprite_palette(0,sizeof(obj_palettes)/sizeof(palette_color_t)/4,obj_palettes);
-    move_win(7,128);
+    load_game_tiles();
+    memcpy(playfield_palettes+12,road_palette,sizeof(road_palette));
+    memcpy(playfield_palettes+20,journal_palette,sizeof(journal_palette));
+    overlay_colors(0);
     NR52_REG=0x80; NR50_REG=0x55; NR51_REG=0xff;
     for (uint8_t i=0;i<40;++i) hide_sprite(i);
-    SHOW_BKG; SHOW_WIN; SHOW_SPRITES;
-    seed=0x715d;
+    LCDC_REG&=~LCDCF_BG9C00;
+    SHOW_BKG; HIDE_WIN; SHOW_SPRITES;
+    initialize_music();
     record(0);
     reset_run();
     while (1) {
         uint8_t held,pressed;
         wait_vbl_done();
-        ++frame;
         held=joypad(); pressed=held&~old_buttons; old_buttons=held;
+        if (state==PAUSED) {
+            if (pressed&(J_START|J_A)) {
+                state=RUN;
+                hide_overlay();
+                music_tick=0;
+            } else if (pressed&J_B) {
+                state=TITLE;
+                hide_overlay();
+                reset_run();
+                actors();
+                show_overlay();
+            } else if (pressed&J_SELECT) {
+                music_enabled^=1;
+                if (!show_details) menu_music();
+            } else if (pressed&J_DOWN) {
+                show_details^=1;
+                run_card();
+            }
+            continue;
+        }
         if (state==RUN) {
-            simulate(held,pressed);
-            if (state==RUN && score>=TOWER_SCORE && !tower_entered) {
-                tower_entered=1;
-                scene=ROOM_SPIRES;
-                encounter_due=0;
-                next_tower=ROOM_GALLERY;
-                into_scene=0;
-                scenery();
-            } else if (state==RUN && scene==ROOM_WOODS && score>=COAST_SCORE) {
-                scene=ROOM_COAST;
-                encounter_due=0;
-                into_scene=0;
-                scenery();
-            }
-        }
-        else if ((pressed&J_START) || (state==DEAD && (pressed&J_B))) {
             if (pressed&J_START) {
-                uint16_t next=seed^(((uint16_t)DIV_REG<<8)|frame);
-                if (!next || next==run_seed) next=run_seed==65535u ? 1 : run_seed+1;
-                run_seed=next;
+                state=PAUSED;
+                show_details=0;
+                silence_music();
+                actors();
+                show_overlay();
+                continue;
             }
-            state=RUN; reset_run();
+            ++frame;
+            if (!(frame&7)) ++wind;
+            play_music();
+            simulate(held,pressed);
+            if (state==DEAD) silence_music();
+        } else {
+            ++idle_ticks;
+            if (state==DEAD && (pressed&J_DOWN) && overlay_visible) {
+                show_details^=1;
+                run_card();
+            } else if ((pressed&J_START) || (state==DEAD && (pressed&J_B))) {
+                if (pressed&J_START) {
+                    uint16_t next=seed^((uint16_t)DIV_REG<<8)^idle_ticks^sys_time;
+                    if (!next || next==run_seed) next=run_seed==65535u ? 1 : run_seed+1;
+                    run_seed=next;
+                    save_route_seed();
+                }
+                state=RUN;
+                hide_overlay();
+                reset_run();
+            }
         }
-        int16_t desired=66-(feet>>4);
-        if (desired<0) desired=0;
-        if (desired>40) desired=40;
-        if (camera_lift<desired) camera_lift+=(desired-camera_lift>2 ? 2 : 1);
-        else if (camera_lift>desired) --camera_lift;
-        move_bkg(scroll,-camera_lift);
-        actors(); hud();
+        // Keep the tile-aligned card anchored to the camera that drew it.
+        if (!overlay_visible) {
+            int16_t desired=66-(feet>>4);
+            if (desired<0) desired=0;
+            if (desired>40) desired=40;
+            if (camera_lift<desired) camera_lift+=(desired-camera_lift>2 ? 2 : 1);
+            else if (camera_lift>desired) --camera_lift;
+            move_bkg(scroll,-camera_lift);
+        }
+        actors();
+        if ((state==TITLE || state==DEAD) && !overlay_visible) show_overlay();
     }
 }

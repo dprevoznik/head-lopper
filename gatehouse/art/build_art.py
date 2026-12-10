@@ -12,7 +12,7 @@ OBJ = [
     ("000000", "222638", "577aa0", "acf2e4"),  # magic
     ("000000", "251b2d", "7e6498", "df9d84"),  # warden
     ("000000", "604459", "fbb873", "fff2ce"),  # axe flash
-    ("000000", "321e30", "c06056", "ffd192"),  # boss windup
+    ("000000", "85a8ac", "e4d6b5", "fff6da"),  # drifting cloud
     ("000000", "262138", "8279a2", "d1ddb9"),  # boss recovery
 ]
 
@@ -265,22 +265,32 @@ def pack_landscapes(output, source):
         for index in range(start,start+group_size):
             colors = palette(index)
             art = make_room(index,lettering)
+            # Two rooms share VRAM during a scrolling border. Reserve one
+            # palette for the road and one for the HUD.
+            active_room = index in (0,1,9,10,11)
+            matches = scene_color_matches(colors) if active_room else None
             unique = {}
             ids, attrs = [], []
             for y in range(0,128,8):
                 for x in range(0,160,8):
                     px = tile(art,x,y)
-                    # Preserve thin highlights without changing which shade the artist drew.
-                    rank = [sum(1+(pixel%4==3) for pixel in px if pixel//4==p)
-                            for p in range(len(colors))]
-                    pal = max(range(len(colors)),key=rank.__getitem__)
-                    pattern = encode([pixel%4 for pixel in px])
+                    if active_room:
+                        pal = min(range(3), key=lambda k: sum(matches[k][pixel][0] for pixel in px))
+                        shades = [matches[pal][pixel][1] for pixel in px]
+                    else:
+                        rank = [sum(1+(pixel%4==3) for pixel in px if pixel//4==p)
+                                for p in range(len(colors))]
+                        pal = max(range(len(colors)),key=rank.__getitem__)
+                        shades = [pixel%4 for pixel in px]
+                    pattern = encode(shades)
                     ids.append(unique.setdefault(pattern,len(unique)))
-                    attrs.append(pal|8)
-                    for n,k in enumerate(px):
-                        art.putpixel((x+n%8,y+n//8),pal*4+k%4)
+                    attrs.append(pal if active_room else pal|8)
+                    for n,k in enumerate(shades):
+                        art.putpixel((x+n%8,y+n//8),pal*4+k)
             if len(unique)>=256:
                 raise ValueError(f"Room {WORLD[index][0]} uses {len(unique)} tiles")
+            if active_room and len(unique)>192:
+                raise ValueError(f"Scrolling room {WORLD[index][0]} exceeds 192 tiles")
             print(f"{WORLD[index][0]}: {len(unique)} background tiles")
             packed += [array("uint8_t",f"tiles_{index}",list(chain.from_iterable(unique))),
                        array("uint8_t",f"map_{index}",ids),array("uint8_t",f"attrs_{index}",attrs),
@@ -302,6 +312,42 @@ def pack_landscapes(output, source):
     return group_files
 
 
+def scene_color_matches(colors):
+    """For each native palette, find the closest shade to every source ink."""
+    inks = [bytes.fromhex(c) for row in colors for c in row]
+    result = []
+    for start in (0, 4, 8):
+        matches = []
+        for rgb in inks:
+            costs = [sum(weight * (a-b)**2 for weight,a,b in zip((2,4,1),rgb,target))
+                     for target in inks[start:start+4]]
+            shade = min(range(4), key=costs.__getitem__)
+            matches.append((costs[shade], shade))
+        result.append(matches)
+    return result
+
+
+def overlay_art(output):
+    # Scenery uses tiles 0-191 in VRAM bank 1. Menu ornaments fit above it.
+    tiles = []
+    for digit in "0123456789":
+        image = Image.new("L", (8,16), 1)
+        draw = ImageDraw.Draw(image)
+        for y, row in enumerate(FONT[digit]):
+            for x, bit in enumerate(row):
+                if bit == "1":
+                    draw.rectangle((x*2+1,y*2+3,x*2+2,y*2+4),3)
+        tiles.extend((encode(tile(image,0,0)),encode(tile(image,0,8))))
+    for filled in (True,False):
+        image=Image.new("L",(8,8),1)
+        ImageDraw.Draw(image).polygon([(4,1),(7,4),(4,7),(1,4)],fill=3 if filled else 1,outline=2 if not filled else 3)
+        tiles.append(encode(tile(image,0,0)))
+    image=Image.new("L",(8,8),1)
+    ImageDraw.Draw(image).line((0,3,7,3),2)
+    tiles.append(encode(tile(image,0,0)))
+    output.append(array("uint8_t","overlay_tiles",list(chain.from_iterable(tiles))))
+
+
 def main():
     source = ROOT.parent/"plugins"/"gatehouse"/"engine"/"src"
     sprites = {}
@@ -309,27 +355,34 @@ def main():
     fonts = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-/>!."
     ui_tiles = []
     for char in fonts:
-        im = Image.new("L",(8,8))
-        lettering(ImageDraw.Draw(im),char,2,1,3)
+        im = Image.new("L",(8,8),1)
+        draw = ImageDraw.Draw(im)
+        for y, bits in enumerate(FONT[char]):
+            for x, bit in enumerate(bits):
+                if bit == "1":
+                    draw.rectangle(((1,3,4)[x],y+1,(2,3,5)[x],y+1+(y==4)),3)
         ui_tiles.append(encode(tile(im,0,0)))
     portrait = agatha()
-    ui_tiles.extend(encode(tile(portrait,x,y)) for y in (0,8) for x in (0,8))
-    for n in range(9):
-        im = Image.new("L",(8,8))
-        d = ImageDraw.Draw(im)
-        d.rectangle((0,2,7,5),1)
-        if n:
-            d.rectangle((0,2,n-1,4),2)
-        ui_tiles.append(encode(tile(im,0,0)))
-    output.append(f'#define UI_GLYPHS "{fonts}"\n#define UI_PORTRAIT {len(fonts)}\n#define UI_BAR {len(fonts)+4}\n')
+    output.append(f'#define UI_GLYPHS "{fonts}"\n')
     pack_landscapes(output,source)
-    output.append(array("uint8_t","ui_tiles",list(chain.from_iterable(ui_tiles))))
+    tile_output = ["/* Generated by art/build_art.py. */"]
+    tile_output.append(array("uint8_t","ui_tiles",list(chain.from_iterable(ui_tiles))))
+
+    overlay_art(tile_output)
 
     frames = [(f"hero_{n}",hero(n),0) for n in range(6)]
     frames += [(f"enemy_{kind}_{n}",monster(kind,n),2) for kind in range(2) for n in range(2)]
     frames += [("agatha",portrait,3),("slash",spark(0),5),("magic",spark(1),3),("head",spark(2),2)]
     frames += [(f"king_{n}",king(n),4 if n==0 else 6 if n==1 else 7) for n in range(3)]
     frames += [(name,encounter_icon(name),pal) for name,pal in (("boar",2),("crab",7),("banner",5),("pike",1))]
+    cloud=Image.new("L",(24,8))
+    d=ImageDraw.Draw(cloud)
+    d.polygon([(0,6),(3,4),(7,4),(10,1),(16,1),(19,3),(22,4),(23,6)],2)
+    d.line((6,5,19,5),3)
+    d.line((1,7,21,7),1)
+    bird=Image.new("L",(8,8))
+    ImageDraw.Draw(bird).line([(0,2),(3,4),(4,4),(7,2)],1)
+    frames += [("drift_cloud",cloud,6),("drift_bird",bird,1)]
     sheet = Image.new("RGBA",(144,176))
     for index,(name,im,palette_index) in enumerate(frames):
         display = preview(im,OBJ,palette_index)
@@ -344,6 +397,9 @@ def main():
         else:
             position = ((index-14)*48,112)
         sheet.alpha_composite(display,position)
+        # Keep the concept sheet complete while packing only the cels used in the run.
+        if name.startswith("king") or name in ("agatha","head"):
+            continue
         data = []
         for y in range(0,im.height,8):
             for x in range(0,im.width,8):
@@ -358,10 +414,11 @@ def main():
         raise ValueError("Exceeded both sprite tile banks")
     sheet.save(ROOT/"art"/"character-sprites.png")
     sprite_patterns=list(sprites)
-    output.append(array("uint8_t","sprite_tiles_0",list(chain.from_iterable(sprite_patterns[:128]))))
+    tile_output.append(array("uint8_t","sprite_tiles_0",list(chain.from_iterable(sprite_patterns[:128]))))
     if len(sprites)>128:
-        output += ["#define EXTRA_OBJECT_TILES 1", array("uint8_t","sprite_tiles_1",list(chain.from_iterable(sprite_patterns[128:])))]
+        tile_output += ["#define EXTRA_OBJECT_TILES 1", array("uint8_t","sprite_tiles_1",list(chain.from_iterable(sprite_patterns[128:])))]
     output.append(array("palette_color_t","obj_palettes",[rgb555(c) for c in chain.from_iterable(OBJ)]))
+    (source/"upload_tiles.h").write_text("\n".join(tile_output))
     (source/"art_data.h").write_text("\n".join(output))
     print(f"{len(sprites)} object tiles, {len(ui_tiles)} HUD tiles")
 

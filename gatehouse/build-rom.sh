@@ -7,4 +7,4 @@ mkdir -p "$game_dir/build"
 
 "${GBDK_LCC:-lcc}" -Wm-yC -Wm-yt0x1B -Wm-ya1 -Wm-yoA -autobank \
     -o "${1:-$game_dir/build/Head-Lopper-Gatehouse.gbc}" "$game_dir/src/gatehouse.c" \
-    "$sources/room_art.c" "$sources/rooms_0.c" "$sources/rooms_1.c" "$sources/rooms_2.c" "$sources/rooms_3.c"
+    "$sources/gatehouse.c" "$sources/room_art.c" "$sources/rooms_0.c" "$sources/rooms_3.c"

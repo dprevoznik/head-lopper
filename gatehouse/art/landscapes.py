@@ -40,6 +40,55 @@ RAMPS[:3] = [
     ["456d91 8cbfe2 c8e1ee fff2d2","28414e 56777c 7e9b8d aec4ab","382c32 a16b4e d6955f f5c782","332936 8a5947 c28b5d ffdf9d","402b35 a85b49 df935b ffcc87"],
 ]
 
+def woodland(d):
+    # Cool, receding escarpments frame a sunlit notch between the nearer pines.
+    mountain_range(d,[(-8,63),(24,38),(45,47),(68,33),(99,55),(130,43),(168,57)],1)
+    d.polygon([(0,66),(25,53),(48,59),(76,49),(107,61),(131,54),(160,62),
+               (160,115),(0,115)],ink(1,2))
+    for x,top,width in [(2,45,16),(22,58,10),(42,66,8),(119,55,12),(145,35,17),(157,61,10)]:
+        d.polygon([(x-2,113),(x,top),(x+2,top+7),(x+3,113)],ink(2,0))
+        for dy in (0,9,18,27):
+            w=width*(dy+18)//45
+            y=top+dy
+            d.polygon([(x,y-4),(x+w,y+12),(x+3,y+10),(x+5,y+13),
+                       (x-w,y+11),(x-w+4,y+7)],ink(2,1))
+            d.line([(x-w+2,y+9),(x-2,y+2),(x,y-1)],ink(2,2))
+    # A broken watch arch, backlit through its doorway.
+    d.polygon([(61,92),(63,70),(68,65),(73,64),(76,58),(80,61),
+               (84,63),(90,65),(93,74),(93,94)],ink(1,1))
+    d.polygon([(69,91),(70,76),(75,70),(80,69),(85,75),(85,92)],ink(1,2))
+    d.line([(64,71),(69,66),(74,65),(77,60)],ink(1,3))
+    d.line([(81,65),(87,68),(89,73)],ink(1,2))
+
+
+def harbor(d):
+    # Broad bands of water leave a calm silhouette around one square-rigged ship.
+    d.rectangle((0,53,159,127),ink(1,2))
+    d.polygon([(0,53),(13,48),(25,50),(37,46),(60,53)],ink(0,0))
+    d.polygon([(109,53),(122,49),(131,50),(145,44),(159,48),(159,54)],ink(0,0))
+    for y in (56,61,69,79,90,104):
+        for x in range((y*7)%23-12,160,27):
+            d.line((x,y,x+6+y//20,y),ink(1,3))
+    x=83
+    d.polygon([(52,68),(69,70),(94,68),(110,62),(104,72),(95,77),(70,78),(59,75)],ink(2,0))
+    d.line((61,71,99,71),ink(2,2))
+    d.line((x,69,x,22),ink(2,0))
+    d.polygon([(84,22),(98,24),(84,27)],ink(2,1))
+    for y,w in ((30,12),(45,17)):
+        d.line((x-w-2,y,x+w+1,y-1),ink(2,0))
+        d.polygon([(x-w,y+1),(x+w,y),(x+w-3,y+9),(x+w-6,y+12),
+                   (x-2,y+10),(x-w+2,y+12),(x-w+4,y+6)],ink(0,3))
+        d.line((x+w-3,y+2,x+w-6,y+9),ink(0,2))
+    d.line((82,27,59,67),ink(0,0))
+    d.line((85,28,105,64),ink(0,0))
+    d.polygon([(103,44),(106,61),(96,63)],ink(0,3))
+    for x,y in ((7,82),(27,87),(142,81)):
+        d.rectangle((x-2,y,x+2,115),ink(2,1))
+        d.line((x-2,y,x+1,y),ink(2,3))
+        d.line((x-2,y+5,x+2,y+4),ink(2,2))
+    d.arc((7,72,27,91),12,160,ink(2,0))
+
+
 def coastal_room(index, rng):
     image = Image.new("L", (160,128), ink(0,1))
     d = ImageDraw.Draw(image)
@@ -47,28 +96,12 @@ def coastal_room(index, rng):
         d.ellipse((x,y,x+w,y+6),ink(0,3))
         d.ellipse((x+5,y-4,x+w-5,y+6),ink(0,3))
     if index == 1:
-        d.rectangle((0,53,159,127),ink(1,1))
-        for _ in range(90):
-            x,y = rng.randrange(160),rng.randrange(55,117)
-            d.line((x,y,x+rng.randrange(2,12),y),ink(1,3 if y%6==0 else 2))
-        for x,y in [(40,66),(119,60)]:
-            d.polygon([(x-15,y),(x+11,y),(x+5,y+7),(x-10,y+7)],ink(2,0))
-            d.line((x-1,y-26,x-1,y+2),ink(4,0))
-            d.polygon([(x+1,y-23),(x+13,y-4),(x+1,y-5)],ink(4,3))
-            d.polygon([(x-4,y-18),(x-13,y-4),(x-4,y-6)],ink(4,2))
-        for x,y in [(8,85),(73,93),(147,81)]:
-            d.line((x,y,x,127),ink(2,0),4)
-            d.line((x-12,y,x+12,y),ink(2,1),3)
-            d.line((x-8,y,x+5,y+15),ink(2,1),2)
+        harbor(d)
     else:
-        mountain_range(d,[(-4,72),(23,43),(47,56),(72,48),(104,69),(134,45),(165,64)],1)
         if index == 0:
-            for x,y in [(0,75),(17,65),(35,78),(56,71),(81,82),(98,68),(124,61),(150,78)]:
-                d.line((x,y,x,127),ink(2,0),3)
-                for dy in (0,9,18):
-                    d.polygon([(x,y+dy-8),(x-12,y+dy+9),(x+12,y+dy+7)],ink(2,1),outline=ink(2,0))
-                    d.line((x-8,y+dy+5,x-1,y+dy-4),ink(2,2))
+            woodland(d)
         else:
+            mountain_range(d,[(-4,72),(23,43),(47,56),(72,48),(104,69),(134,45),(165,64)],1)
             for x,y,w in [(3,78,44),(49,60,64),(117,78,49)]:
                 d.polygon([(x-5,128),(x,y),(x+w,y),(x+w+6,128)],ink(2,2),outline=ink(2,0))
                 for post in range(x+4,x+w-3,9):
@@ -91,9 +124,12 @@ def crimson_room(key):
         d.ellipse((20,12,50,42),ink(0,3))
         for x,y in [(-4,65),(25,84),(51,68),(117,61),(145,75)]:
             d.polygon([(x-10,112),(x-4,y+9),(x-8,y),(x+8,y),(x+4,y+9),(x+12,112)],ink(1,1))
+        d.polygon([(0,94),(18,83),(39,87),(50,78),(76,85),(98,80),(130,90),(159,78),(159,118),(0,118)],ink(1,2))
         for x,y,w in [(83,22,20),(137,45,13)]:
             d.polygon([(x-w-9,118),(x-w+7,y+16),(x+w-6,y+16),(x+w+10,118)],ink(2,2),outline=ink(2,0))
             d.polygon([(x+3,y+16),(x+w-6,y+16),(x+w+10,118),(x+9,118)],ink(2,1))
+            for slit in (-6,0,6):
+                d.polygon([(x+slit-1,y+42),(x+slit,y+38),(x+slit+1,y+42),(x+slit+1,y+48),(x+slit-1,y+49)],ink(2,0))
             for dy in (32,58):
                 d.arc((x-w,y+dy-8,x+w,y+dy+4),0,180,ink(2,0),2)
             d.polygon([(x-w-4,y),(x+w+4,y),(x+w-5,y+18),(x-w+5,y+18)],ink(2,0))
@@ -106,6 +142,10 @@ def crimson_room(key):
         for x in range(-18,165,48):
             d.rounded_rectangle((x,18,x+44,120),radius=20,fill=ink(2,2),outline=ink(2,0),width=2)
             d.rounded_rectangle((x+5,25,x+39,125),radius=16,fill=ink(1,0))
+            for rise in (0,7):
+                d.arc((x+2,19+rise,x+41,58+rise),190,349,ink(2,3))
+            d.line((x+8,50,x+8,98),ink(1,1))
+            d.line((x+35,50,x+35,98),ink(1,1))
             d.polygon([(x+22,30),(x+33,47),(x+22,64),(x+11,47)],ink(2,1))
             d.ellipse((x+16,42,x+28,52),ink(4,2))
             d.rectangle((x+21,44,x+23,50),ink(4,0))
@@ -117,8 +157,12 @@ def crimson_room(key):
             d.polygon([(x-16,116),(x-12,y),(x-6,y-10),(x-4,116)],ink(2,1))
             d.polygon([(x+8,116),(x+7,y),(x+14,y-8),(x+18,116)],ink(2,0))
             d.line((x-11,y,x+13,y),ink(2,2),4)
+            d.line((x-11,y+2,x+7,y+18),ink(2,1))
+            d.line((x+10,y+2,x-6,y+18),ink(2,1))
+            d.line((x-12,y+2,x-13,106),ink(2,3))
             d.line((x,y,x,y+14),ink(1,0))
             d.polygon([(x-4,y+13),(x+4,y+13),(x+6,y+24),(x+10,y+29),(x-10,y+29),(x-6,y+24)],ink(2,2),outline=ink(2,0))
+            d.arc((x-8,y+23,x+8,y+29),0,175,ink(2,3))
             d.ellipse((x-2,y+29,x+2,y+33),ink(4,2))
     return image
 
