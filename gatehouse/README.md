@@ -7,13 +7,13 @@ Press **Start**. Hold Left or Right to walk. Release the D-pad to stop or change
 | A | Tap for a short hop. Hold for a full jump. |
 | B | Swing forward. The axe needs a short windup and recovery. |
 | Down in midair | Drop faster. Land on an unarmored beast to bounce. Hold A to extend the bounce. |
-| Start during a run | Open the pause overlay or resume. Select toggles music while paused. B ends the run and returns to the title screen. |
+| Start during a run | Open the pause overlay. Start or A resumes. Select toggles music while paused. B ends the run and returns to the title screen. |
 | B after a fall | Rematch the same opening terrain. |
 | Start after a fall | Begin a fresh run. |
 
 Exploring farther to the right earns one point per new tile. Revisiting ground earns no distance points. Jump over beasts to keep your distance, or catch one with the axe for 16 points. Tall armored enemies are worth 24.
 
-You get three hit points per run. Enemy contact takes one point, followed by a brief window of immunity. Falling into a pit ends the run immediately. The standalone cartridge saves your best completed score if the cartridge or emulator supports save memory.
+You get three hit points per run. Enemy contact takes one point, followed by a brief window of immunity. Falling into a pit ends the run immediately. Save RAM stores the last run seed, best completed score, and farthest completed distance.
 
 ## Regional enemies and your rival banner
 
@@ -50,7 +50,7 @@ clang on a block. Health appears briefly at the bottom right after damage.
 
 ## Edit and build
 
-The shared [runtime](../plugins/gatehouse/engine/src/gatehouse_runtime.h) contains the generator, movement, combat, scoring and HUD. The [landscape generator](art/landscapes.py) draws the twelve backgrounds. Run `python3 art/build_art.py` from this folder to regenerate the graphics with Pillow.
+The shared [runtime](../plugins/gatehouse/engine/src/gatehouse_runtime.h) contains the generator, movement, combat, scoring and HUD. The [landscape generator](art/landscapes.py) draws the twelve backgrounds. From this folder, run `python3 art/build_art.py` to regenerate the gameplay graphics with Pillow. Run `python3 art/title_forest.py` for the forest title art. The title generator also uses the DejaVu Serif Condensed Bold and DejaVu Sans Mono Bold fonts.
 
 Build with GBDK on your shell path using `./build-rom.sh`. Open `build/Head-Lopper-Gatehouse.gbc` in a Game Boy Color emulator or flash it to a compatible rewritable cartridge.
 

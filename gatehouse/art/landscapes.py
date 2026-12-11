@@ -40,7 +40,7 @@ RAMPS[:3] = [
     ["456d91 8cbfe2 c8e1ee fff2d2","28414e 56777c 7e9b8d aec4ab","382c32 a16b4e d6955f f5c782","332936 8a5947 c28b5d ffdf9d","402b35 a85b49 df935b ffcc87"],
 ]
 
-def woodland(d):
+def woodland(d, *, watch_arch=True):
     # Cool, receding escarpments frame a sunlit notch between the nearer pines.
     mountain_range(d,[(-8,63),(24,38),(45,47),(68,33),(99,55),(130,43),(168,57)],1)
     d.polygon([(0,66),(25,53),(48,59),(76,49),(107,61),(131,54),(160,62),
@@ -53,6 +53,8 @@ def woodland(d):
             d.polygon([(x,y-4),(x+w,y+12),(x+3,y+10),(x+5,y+13),
                        (x-w,y+11),(x-w+4,y+7)],ink(2,1))
             d.line([(x-w+2,y+9),(x-2,y+2),(x,y-1)],ink(2,2))
+    if not watch_arch:
+        return
     # A broken watch arch, backlit through its doorway.
     d.polygon([(61,92),(63,70),(68,65),(73,64),(76,58),(80,61),
                (84,63),(90,65),(93,74),(93,94)],ink(1,1))

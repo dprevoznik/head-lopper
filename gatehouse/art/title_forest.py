@@ -14,18 +14,19 @@ palettes = [
     (sky,*woods[2][:3]),
     (woods[1][1],woods[1][2],woods[2][1],woods[2][2]),
     tuple(woods[2]),
-    (woods[2][0],woods[2][1],woods[2][2],"f4daa2"),
+    ("273d48","425d65","739295","f4daa2"),
     (sky,woods[1][1],"774b53","b67667"),
     (woods[1][2],woods[2][0],woods[2][1],woods[1][1]),
 ]
 palettes = [[tuple(bytes.fromhex(c)) for c in p] for p in palettes]
 sky,gold,ink,bronze = palettes[0]
-dark,mid,green,ivory = palettes[5]
+fog_shadow,fog_mid,fog_light,ivory = palettes[5]
+dark,mid = palettes[4][:2]
 im = Image.new("RGB",(160,144),sky)
 d = ImageDraw.Draw(im)
 land = Image.new("P",(160,120),1)
 land.putpalette([n for ramp in woods for c in ramp for n in bytes.fromhex(c)])
-woodland(ImageDraw.Draw(land))
+woodland(ImageDraw.Draw(land), watch_arch=False)
 im.paste(land.convert("RGB"),(0,17))
 # The Crimson Tower's flared crown and blue lens are recognizable at a distance.
 # Sample its central keep, tracing the exterior to exclude its original skyline.
@@ -39,17 +40,26 @@ for y in range(tower.height):
 def keep(x,y,w,h):
     sprite=cutout.resize((w,h),Image.Resampling.NEAREST)
     im.paste(sprite,(x,y),sprite)
-d.polygon([(86,89),(93,82),(104,80),(116,82),(128,88),(144,100),(159,99),(159,109),(136,103),(118,99),(105,93),(94,91)],fill=mid)
-d.rectangle((96,77,115,84),fill=tuple(bytes.fromhex("774b53")))
-for x in range(96,116,4):
-    d.rectangle((x,75,x+1,78),fill=tuple(bytes.fromhex("774b53")))
-keep(90,62,16,23)
-keep(109,69,11,16)
-# Low wooded banks frame the watch arch and leave a clear space for Start.
-d.polygon([(0,115),(18,117),(38,122),(55,121),(78,117),(102,120),
-           (128,112),(159,109),(159,143),(0,143)],fill=mid)
-d.polygon([(0,119),(22,123),(39,128),(61,129),(76,126),(96,131),
-           (121,124),(143,117),(159,116),(159,143),(0,143)],fill=dark)
+# A cool, exposed ridge separates the warm keep from the foreground evergreens.
+d.polygon([(49,101),(64,92),(72,86),(87,85),(99,91),(110,103),
+           (121,112),(59,115)],fill=palettes[1][1])
+brick=tuple(bytes.fromhex("774b53"))
+d.rectangle((74,79,87,86),fill=brick)
+for x in range(75,87,4):
+    d.rectangle((x,77,x+1,80),fill=brick)
+keep(64,64,16,24)
+keep(84,72,11,16)
+
+# Three low banks of mist. The central pocket is dark enough for the dimmest prompt.
+d.polygon([(0,109),(15,112),(32,110),(49,114),(63,114),(73,111),
+           (95,112),(110,109),(130,110),(147,105),(159,106),
+           (159,143),(0,143)],fill=fog_light)
+d.polygon([(0,117),(16,117),(28,115),(44,115),(58,118),(79,119),
+           (93,116),(110,117),(123,113),(141,113),(159,110),
+           (159,143),(0,143)],fill=fog_mid)
+d.polygon([(0,136),(20,136),(35,132),(47,131),(56,128),(76,128),
+           (91,130),(111,128),(121,130),(142,127),(159,128),
+           (159,143),(0,143)],fill=fog_shadow)
 # Use a cut-metal serif wordmark with a warm bevel and a deep offset edge.
 fontfile="/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf"
 def word(word,top,size):
@@ -80,7 +90,7 @@ tiles=[]; tilemap=[]; attrs=[]; sway=[]
 for y in range(18):
     for x in range(20):
         pixels=list(im.crop((x*8,y*8,x*8+8,y*8+8)).getdata())
-        choices=[5] if y>=16 and 5<=x<=14 else [0,1,2,3,4,6,7]
+        choices=[5] if y>=15 else [0,1,2,3,4,6,7,5]
         p=min(choices,key=lambda i:sum(min(distance(c,k) for k in palettes[i]) for c in pixels))
         values=[min(range(4),key=lambda n:distance(c,palettes[p][n])) for c in pixels]
         def index(pattern):
