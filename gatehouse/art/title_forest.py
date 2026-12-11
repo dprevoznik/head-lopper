@@ -1,63 +1,55 @@
 """Compose the 160x144 title illustration and pack it into native CGB tiles."""
 from pathlib import Path
-from random import Random
-from math import sin
+from landscapes import woodland, palette, crimson_room
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "plugins/gatehouse/engine/src/title_forest_data.h"
-# Sunset, gold letter faces, distant hills, pine needles, and shaded water.
+# Use the playable Woods artwork and its daylight, rock and evergreen ramps.
+woods = palette(0)
+sky = woods[0][1]
 palettes = [
-    ("e6ae83","ffdf9b","433342","a46154"),
-    ("e6ae83","ac8582","788783","526e71"),
-    ("e6ae83","788783","375e60","183d45"),
-    ("788783","526e71","375e60","183d45"),
-    ("375e60","183d45","102c38","609084"),
-    ("102c38","183d45","609084","f4daa2"),
-    ("e6ae83","ffdf9b","ac8582","788783"),
-    ("183d45","102c38","375e60","f4daa2"),
+    (sky,"ffedbc","273345","637579"),
+    (sky,*woods[1][1:]),
+    (sky,*woods[2][:3]),
+    (woods[1][1],woods[1][2],woods[2][1],woods[2][2]),
+    tuple(woods[2]),
+    (woods[2][0],woods[2][1],woods[2][2],"f4daa2"),
+    (sky,woods[1][1],"774b53","b67667"),
+    (woods[1][2],woods[2][0],woods[2][1],woods[1][1]),
 ]
 palettes = [[tuple(bytes.fromhex(c)) for c in p] for p in palettes]
 sky,gold,ink,bronze = palettes[0]
-_,haze,far,hill = palettes[1]
-_,_,pine,mid = palettes[2]
-dark,water,glint,ivory = palettes[5]
+dark,mid,green,ivory = palettes[5]
 im = Image.new("RGB",(160,144),sky)
 d = ImageDraw.Draw(im)
-d.ellipse((88,53,115,80),fill=gold)
-rng = Random(49)
-for base,amp,colour in [(80,9,haze),(89,10,far),(98,10,hill)]:
-    edge=[(x,int(base + amp*sin(x/26+base)+4*sin(x/11))) for x in range(160)]
-    d.polygon(edge+[(159,144),(0,144)],fill=colour)
-
-def fir(x, foot, height, width, color, light=None):
-    top=foot-height
-    d.line((x,top,x,foot), fill=color)
-    for level in range(1,7):
-        y=top+height*level//8
-        reach=max(1,width*level//7)
-        d.polygon([(x-1,y-height//6),(x+reach,y+2),(x+reach//2,y+1),
-                   (x+reach//3,y+3),(x,y+2),(x-reach,y+4),(x-reach//2,y)], fill=color)
-        if light and level>2:
-            d.line((x+1,y-2,x+reach-2,y+1), fill=light)
-
-for x in range(-3,165,3):
-    base=int(99+4*sin(x/22))
-    fir(x,base,rng.randrange(7,19),4,hill)
-d.polygon([(0,97),(32,95),(68,99),(101,94),(159,97),(159,144),(0,144)],fill=pine)
-# A widening reflection leads from the sun to the foreground.
-d.polygon([(103,97),(132,101),(87,107),(115,111),(58,122),
-           (100,137),(43,144),(0,144),(18,126),(70,113),(60,108),(108,101)],fill=glint)
-for y in range(99,144,2):
-    for _ in range(10):
-        x=rng.randrange(160)
-        if im.getpixel((x,y))==glint:
-            d.line((x,y,x+rng.randrange(2,9),y),fill=pine)
-for x,foot,h,w in [(9,114,45,14),(27,108,27,9),(143,110,39,12),(157,109,54,16),
-                    (-2,131,80,22),(16,128,44,13),(145,132,49,15),(162,144,77,21)]:
-    fir(x,foot,h,w,mid if foot<120 else dark,pine if foot<120 else mid)
-d.polygon([(0,118),(12,120),(23,124),(39,126),(52,133),(69,130),(81,132),
-           (113,124),(127,117),(145,114),(159,116),(159,144),(0,144)],fill=dark)
+land = Image.new("P",(160,120),1)
+land.putpalette([n for ramp in woods for c in ramp for n in bytes.fromhex(c)])
+woodland(ImageDraw.Draw(land))
+im.paste(land.convert("RGB"),(0,17))
+# The Crimson Tower's flared crown and blue lens are recognizable at a distance.
+# Sample its central keep, tracing the exterior to exclude its original skyline.
+tower = crimson_room("SPIRES").crop((55,17,113,113))
+colors = {8:"553f4f",9:"774b53",10:"986065",11:"b67667",16:"553f4f",18:"79b7d2"}
+cutout = Image.new("RGBA",tower.size)
+for y in range(tower.height):
+    row=[x for x in range(tower.width) if tower.getpixel((x,y)) in colors]
+    for x in row:
+        cutout.putpixel((x,y),(*bytes.fromhex(colors[tower.getpixel((x,y))]),255))
+def keep(x,y,w,h):
+    sprite=cutout.resize((w,h),Image.Resampling.NEAREST)
+    im.paste(sprite,(x,y),sprite)
+d.polygon([(86,89),(93,82),(104,80),(116,82),(128,88),(144,100),(159,99),(159,109),(136,103),(118,99),(105,93),(94,91)],fill=mid)
+d.rectangle((96,77,115,84),fill=tuple(bytes.fromhex("774b53")))
+for x in range(96,116,4):
+    d.rectangle((x,75,x+1,78),fill=tuple(bytes.fromhex("774b53")))
+keep(90,62,16,23)
+keep(109,69,11,16)
+# Low wooded banks frame the watch arch and leave a clear space for Start.
+d.polygon([(0,115),(18,117),(38,122),(55,121),(78,117),(102,120),
+           (128,112),(159,109),(159,143),(0,143)],fill=mid)
+d.polygon([(0,119),(22,123),(39,128),(61,129),(76,126),(96,131),
+           (121,124),(143,117),(159,116),(159,143),(0,143)],fill=dark)
 # Use a cut-metal serif wordmark with a warm bevel and a deep offset edge.
 fontfile="/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf"
 def word(word,top,size):
@@ -94,13 +86,19 @@ for y in range(18):
         def index(pattern):
             if pattern not in tiles: tiles.append(pattern)
             return tiles.index(pattern)
-        tilemap.append(index(encode(values))); attrs.append(p)
+        pattern=encode(values)
+        mirrored=tuple(int(f"{byte:08b}"[::-1],2) for byte in pattern)
+        flip=pattern not in tiles and mirrored in tiles
+        tilemap.append(index(mirrored if flip else pattern))
+        attrs.append(p | (32 if flip else 0))
         # Flex the edges of selected pine boughs by one pixel.
-        if (x,y) in [(1,9),(3,10),(17,10),(19,8),(0,7),(2,12),(18,11),(19,10)]:
+        if (x,y) in [(0,8),(2,10),(14,10),(17,7),(19,11)]:
             bent=values[:]
             for row in (2,3,4):
                 start=row*8
                 bent[start+1:start+7]=values[start:start+6]
+            if flip:
+                bent=[v for row in range(8) for v in reversed(bent[row*8:row*8+8])]
             sway.append((x,y,tilemap[-1],index(encode(bent))))
 assert len(tiles)<256, len(tiles)
 def array(f,name,items):
