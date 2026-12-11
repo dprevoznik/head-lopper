@@ -9,6 +9,9 @@
 #include "art_data.h"
 #include "gatehouse_audio.h"
 
+void forest_title_open(void) BANKED;
+void forest_title_tick(uint8_t sound) BANKED;
+
 void load_room_group_0(uint8_t room) BANKED;
 void load_room_group_3(uint8_t room) BANKED;
 
@@ -938,8 +941,6 @@ GATEHOUSE_ENTRY {
     DISPLAY_OFF;
     cpu_fast();
     SPRITES_8x8;
-    load_game_tiles();
-    climb_load_tiles();
     move_win(7,0);
     LCDC_REG|=LCDCF_WIN9C00;
     memcpy(playfield_palettes+12,road_palette,sizeof(road_palette));
@@ -951,11 +952,25 @@ GATEHOUSE_ENTRY {
     SHOW_BKG; HIDE_WIN; SHOW_SPRITES;
     initialize_music();
     record(0);
-    reset_run();
+    forest_title_open();
     while (1) {
         uint8_t held,pressed;
         wait_vbl_done();
         held=joypad(); pressed=held&~old_buttons; old_buttons=held;
+        if (state==TITLE) {
+            ++idle_ticks;
+            if (!(pressed&J_START)) {
+                forest_title_tick(music_enabled);
+                continue;
+            }
+            DISPLAY_OFF;
+            for (uint8_t i=0;i<40;++i) hide_sprite(i);
+            last_oam=0;
+            NR12_REG=0; NR42_REG=0;
+            load_game_tiles();
+            climb_load_tiles();
+            overlay_colors(0);
+        }
         if (state==PAUSED) {
             if (pressed&(J_START|J_A)) {
                 state=RUN;
@@ -964,9 +979,7 @@ GATEHOUSE_ENTRY {
             } else if (pressed&J_B) {
                 state=TITLE;
                 hide_overlay();
-                reset_run();
-                actors();
-                show_overlay();
+                forest_title_open();
             } else if (pressed&J_SELECT) {
                 music_enabled^=1;
                 if (!show_details) run_card();
@@ -1021,6 +1034,6 @@ GATEHOUSE_ENTRY {
         if (state==RUN && hp_timer) ui_health(health);
         else HIDE_WIN;
         actors();
-        if ((state==TITLE || state==DEAD) && !overlay_visible) show_overlay();
+        if (state==DEAD && !overlay_visible) show_overlay();
     }
 }

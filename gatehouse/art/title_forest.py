@@ -1,0 +1,118 @@
+"""Compose the 160x144 title illustration and pack it into native CGB tiles."""
+from pathlib import Path
+from random import Random
+from math import sin
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "plugins/gatehouse/engine/src/title_forest_data.h"
+# Sunset, gold letter faces, distant hills, pine needles, and shaded water.
+palettes = [
+    ("e6ae83","ffdf9b","433342","a46154"),
+    ("e6ae83","ac8582","788783","526e71"),
+    ("e6ae83","788783","375e60","183d45"),
+    ("788783","526e71","375e60","183d45"),
+    ("375e60","183d45","102c38","609084"),
+    ("102c38","183d45","609084","f4daa2"),
+    ("e6ae83","ffdf9b","ac8582","788783"),
+    ("183d45","102c38","375e60","f4daa2"),
+]
+palettes = [[tuple(bytes.fromhex(c)) for c in p] for p in palettes]
+sky,gold,ink,bronze = palettes[0]
+_,haze,far,hill = palettes[1]
+_,_,pine,mid = palettes[2]
+dark,water,glint,ivory = palettes[5]
+im = Image.new("RGB",(160,144),sky)
+d = ImageDraw.Draw(im)
+d.ellipse((88,53,115,80),fill=gold)
+rng = Random(49)
+for base,amp,colour in [(80,9,haze),(89,10,far),(98,10,hill)]:
+    edge=[(x,int(base + amp*sin(x/26+base)+4*sin(x/11))) for x in range(160)]
+    d.polygon(edge+[(159,144),(0,144)],fill=colour)
+
+def fir(x, foot, height, width, color, light=None):
+    top=foot-height
+    d.line((x,top,x,foot), fill=color)
+    for level in range(1,7):
+        y=top+height*level//8
+        reach=max(1,width*level//7)
+        d.polygon([(x-1,y-height//6),(x+reach,y+2),(x+reach//2,y+1),
+                   (x+reach//3,y+3),(x,y+2),(x-reach,y+4),(x-reach//2,y)], fill=color)
+        if light and level>2:
+            d.line((x+1,y-2,x+reach-2,y+1), fill=light)
+
+for x in range(-3,165,3):
+    base=int(99+4*sin(x/22))
+    fir(x,base,rng.randrange(7,19),4,hill)
+d.polygon([(0,97),(32,95),(68,99),(101,94),(159,97),(159,144),(0,144)],fill=pine)
+# A widening reflection leads from the sun to the foreground.
+d.polygon([(103,97),(132,101),(87,107),(115,111),(58,122),
+           (100,137),(43,144),(0,144),(18,126),(70,113),(60,108),(108,101)],fill=glint)
+for y in range(99,144,2):
+    for _ in range(10):
+        x=rng.randrange(160)
+        if im.getpixel((x,y))==glint:
+            d.line((x,y,x+rng.randrange(2,9),y),fill=pine)
+for x,foot,h,w in [(9,114,45,14),(27,108,27,9),(143,110,39,12),(157,109,54,16),
+                    (-2,131,80,22),(16,128,44,13),(145,132,49,15),(162,144,77,21)]:
+    fir(x,foot,h,w,mid if foot<120 else dark,pine if foot<120 else mid)
+d.polygon([(0,118),(12,120),(23,124),(39,126),(52,133),(69,130),(81,132),
+           (113,124),(127,117),(145,114),(159,116),(159,144),(0,144)],fill=dark)
+# Use a cut-metal serif wordmark with a warm bevel and a deep offset edge.
+fontfile="/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf"
+def word(word,top,size):
+    font=ImageFont.truetype(fontfile,size)
+    mask=Image.new("1",(160,50)); pen=ImageDraw.Draw(mask)
+    pen.text((1,-font.getbbox(word)[1]),word,font=font,fill=1)
+    mask=mask.crop(mask.getbbox()); x=(160-mask.width)//2
+    for dx,dy,c in [(1,3,ink),(-1,1,ink),(1,0,ink),(0,-1,ink),(0,1,bronze),(0,0,gold)]:
+        im.paste(c,(x+dx,top+dy),mask)
+word("HEAD",12,25)
+word("LOPPER",33,29)
+prompt=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",10)
+d.fontmode="1"
+d.text((80,135),"PRESS START",fill=ivory,font=prompt,anchor="mm")
+
+def distance(a,b):
+    return sum((c-d)**2 for c,d in zip(a,b))
+
+def encode(values):
+    data=[]
+    for y in range(8):
+        row=values[8*y:8*y+8]
+        for plane in (0,1):
+            data.append(sum(((v>>plane)&1)<<(7-i) for i,v in enumerate(row)))
+    return tuple(data)
+
+tiles=[]; tilemap=[]; attrs=[]; sway=[]
+for y in range(18):
+    for x in range(20):
+        pixels=list(im.crop((x*8,y*8,x*8+8,y*8+8)).getdata())
+        choices=[5] if y>=16 and 5<=x<=14 else [0,1,2,3,4,6,7]
+        p=min(choices,key=lambda i:sum(min(distance(c,k) for k in palettes[i]) for c in pixels))
+        values=[min(range(4),key=lambda n:distance(c,palettes[p][n])) for c in pixels]
+        def index(pattern):
+            if pattern not in tiles: tiles.append(pattern)
+            return tiles.index(pattern)
+        tilemap.append(index(encode(values))); attrs.append(p)
+        # Flex the edges of selected pine boughs by one pixel.
+        if (x,y) in [(1,9),(3,10),(17,10),(19,8),(0,7),(2,12),(18,11),(19,10)]:
+            bent=values[:]
+            for row in (2,3,4):
+                start=row*8
+                bent[start+1:start+7]=values[start:start+6]
+            sway.append((x,y,tilemap[-1],index(encode(bent))))
+assert len(tiles)<256, len(tiles)
+def array(f,name,items):
+    f.write("static const uint8_t "+name+"[] = {\n")
+    for i in range(0,len(items),16):
+        f.write("    "+",".join(map(str,items[i:i+16]))+",\n")
+    f.write("};\n")
+with OUT.open("w") as f:
+    f.write("/* Generated by gatehouse/art/title_forest.py */\n")
+    array(f,"forest_tiles",[n for t in tiles for n in t]);array(f,"forest_map",tilemap)
+    array(f,"forest_attrs",attrs);array(f,"boughs",[n for t in sway for n in t])
+    f.write("static const palette_color_t forest_colors[] = {\n")
+    for pal in palettes:
+        f.write("    "+",".join("RGB(%d,%d,%d)"%tuple(c//8 for c in rgb) for rgb in pal)+",\n")
+    f.write("};\n")

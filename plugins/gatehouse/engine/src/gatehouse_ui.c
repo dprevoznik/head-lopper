@@ -135,14 +135,7 @@ static void run_card(void) {
 
 void ui_draw(const RunCard *current) BANKED {
     card=current;
-    if (card->state==TITLE) {
-        overlay_row(4,"   HEAD LOPPER");
-        overlay_row(6,"   THE ENDLESS");
-        overlay_row(7,"       PASS");
-        overlay_row(10,"   START TO PLAY");
-    } else {
-        run_card();
-    }
+    run_card();
 }
 
 void ui_health(uint8_t health) BANKED {
